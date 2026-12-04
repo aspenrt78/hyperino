@@ -1,0 +1,79 @@
+From 841572bed530f2ecf36d588f6056f76fc8128745 Mon Sep 17 00:00:00 2001
+From: Chris <noreply@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 14:16:57 -0600
+Subject: [PATCH 5/5] t31 kernel 0100: no 64-bit division in g_webcam
+
+The advisory min bitrate divided a u64 with '/', which a 32-bit MIPS
+module cannot link (__udivdi3). Use do_div.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...cam-descriptors-from-module-parameters.patch | 17 +++++++++++------
+ 1 file changed, 11 insertions(+), 6 deletions(-)
+
+diff --git a/package/all-patches/linux/3.10.14/t31/0100-g_webcam-descriptors-from-module-parameters.patch b/package/all-patches/linux/3.10.14/t31/0100-g_webcam-descriptors-from-module-parameters.patch
+index 1778484..205e795 100644
+--- a/package/all-patches/linux/3.10.14/t31/0100-g_webcam-descriptors-from-module-parameters.patch
++++ b/package/all-patches/linux/3.10.14/t31/0100-g_webcam-descriptors-from-module-parameters.patch
+@@ -34,7 +34,7 @@ diff -ruN a/drivers/usb/gadget/f_uvc.c b/drivers/usb/gadget/f_uvc.c
+  	 * features.
+ diff -ruN a/drivers/usb/gadget/webcam.c b/drivers/usb/gadget/webcam.c
+ --- a/drivers/usb/gadget/webcam.c	2026-12-04 13:50:23.273228700 -0600
+-+++ b/drivers/usb/gadget/webcam.c	2026-12-04 13:52:51.336843200 -0600
+++++ b/drivers/usb/gadget/webcam.c	2026-12-04 14:16:26.704234300 -0600
+ @@ -4,7 +4,7 @@
+   *	Copyright (C) 2009-2010
+   *	    Laurent Pinchart (laurent.pinchart@ideasonboard.com)
+@@ -119,7 +119,7 @@ diff -ruN a/drivers/usb/gadget/webcam.c b/drivers/usb/gadget/webcam.c
+   * Device descriptor
+   */
+  
+-@@ -143,253 +203,384 @@
++@@ -143,253 +203,389 @@
+  	.iTerminal		= 0,
+  };
+  
+@@ -535,7 +535,12 @@ diff -ruN a/drivers/usb/gadget/webcam.c b/drivers/usb/gadget/webcam.c
+ +
+ +	/* Uncompressed is exact; the compressed bounds are only advisory. */
+ +	max_br = (u64)px * 16 * fps_max;
+-+	min_br = fmt == WF_YUYV ? (u64)px * 16 * fps_min : max_br / 50;
+++	if (fmt == WF_YUYV) {
+++		min_br = (u64)px * 16 * fps_min;
+++	} else {
+++		min_br = max_br;
+++		do_div(min_br, 50);	/* no 64-bit '/' in a 32-bit module */
+++	}
+ +	if (max_br > 0xffffffffULL)
+ +		max_br = 0xffffffffULL;
+ +	if (min_br > 0xffffffffULL)
+@@ -725,7 +730,7 @@ diff -ruN a/drivers/usb/gadget/webcam.c b/drivers/usb/gadget/webcam.c
+  
+  /* --------------------------------------------------------------------------
+   * USB configuration
+-@@ -403,17 +594,20 @@
++@@ -403,17 +599,20 @@
+  static int __init
+  webcam_config_bind(struct usb_configuration *c)
+  {
+@@ -752,7 +757,7 @@ diff -ruN a/drivers/usb/gadget/webcam.c b/drivers/usb/gadget/webcam.c
+  
+  	if (fi_acm) {
+  		f_acm = usb_get_function(fi_acm);
+-@@ -526,13 +720,21 @@
++@@ -526,13 +725,21 @@
+  static int __init
+  webcam_init(void)
+  {
+@@ -775,7 +780,7 @@ diff -ruN a/drivers/usb/gadget/webcam.c b/drivers/usb/gadget/webcam.c
+  }
+  
+  module_init(webcam_init);
+-@@ -541,4 +743,4 @@
++@@ -541,4 +748,4 @@
+  MODULE_AUTHOR("Laurent Pinchart");
+  MODULE_DESCRIPTION("Raptor Webcam Gadget");
+  MODULE_LICENSE("GPL");
+-- 
+2.54.0.windows.1
+

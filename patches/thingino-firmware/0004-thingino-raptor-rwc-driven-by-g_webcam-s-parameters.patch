@@ -1,0 +1,2697 @@
+From c1a645d7d0f3d0bac0267ceb723ef53a49bb284b Mon Sep 17 00:00:00 2001
+From: Chris <noreply@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 14:14:36 -0600
+Subject: [PATCH 4/5] thingino-raptor: rwc driven by g_webcam's parameters
+
+0002 refreshed (gadget advertises the live rings via rwc
+--gadget-params, webcam-reload, session file handling). 0003 is the
+rwc rework: mode table read back from the gadget, ring matched by
+size, no placeholder frames, newest-frame delivery with pacing, host
+and source stall recovery, session resume across restarts, and
+diagnostics counters. Audio defaults off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...aptor-usb-webcam-on-ip-camera-builds.patch |  128 +-
+ ...cam-parameters-latest-frame-delivery.patch | 2408 +++++++++++++++++
+ 2 files changed, 2511 insertions(+), 25 deletions(-)
+ create mode 100644 package/thingino-raptor/0003-rwc-modes-from-g_webcam-parameters-latest-frame-delivery.patch
+
+diff --git a/package/thingino-raptor/0002-S31raptor-usb-webcam-on-ip-camera-builds.patch b/package/thingino-raptor/0002-S31raptor-usb-webcam-on-ip-camera-builds.patch
+index 99b9aff..20f8495 100644
+--- a/package/thingino-raptor/0002-S31raptor-usb-webcam-on-ip-camera-builds.patch
++++ b/package/thingino-raptor/0002-S31raptor-usb-webcam-on-ip-camera-builds.patch
+@@ -1,7 +1,8 @@
+-From fdbcf4cd012bffb7146957842d7aedf13b10de1d Mon Sep 17 00:00:00 2001
++From 0f330750b08504aba68354e42a9d4fae52077115 Mon Sep 17 00:00:00 2001
+ From: Chris <noreply@users.noreply.github.com>
+-Date: Fri, 4 Dec 2026 13:47:35 -0600
+-Subject: [PATCH] S31raptor: USB webcam (rwc + g_webcam) on IP camera builds
++Date: Fri, 4 Dec 2026 14:14:11 -0600
++Subject: [PATCH 1/2] S31raptor: USB webcam (rwc + g_webcam) on IP camera
++ builds
+ 
+ Bring the webcam lifecycle from S31raptor-webcam into the main init
+ script so an IP camera with rwc installed keeps the lock, hooks, crash
+@@ -10,23 +11,32 @@ watchdog and OOM protection while also acting as a USB webcam:
+ - webcam_up/webcam_down load g_webcam, switch the controller role and
+   start/stop rwc. The gadget survives a stack restart (rvd crash
+   recovery, resolution or crop changes), so hosts see no unplug.
+-- webcam-start/webcam-stop actions toggle the webcam without
+-  restarting rvd.
+-- rwc is watched; the watchdog drops daemons that config has disabled.
++- The gadget advertises what the rings carry: on modules that take
++  parameters it is loaded with "rwc --gadget-params" (sizes from the
++  ring headers, rates capped at the sensor's) and uac= from
++  [webcam] audio. Older modules are loaded plain.
++- webcam-start / webcam-stop toggle the webcam without restarting rvd;
++  webcam-reload re-advertises after stream sizes change.
++- rwc is watched; the watchdog drops daemons config has since disabled.
++- rwc's saved session survives a stack restart but not a gadget
++  (re)load.
+ - Refuse device mode while a network interface sits on the USB
+   controller (e.g. RT5370 Wi-Fi).
+-- Pass uac=0/1 from [webcam] audio when the module supports it.
+ - The ACM serial console is opt-in ([webcam] serial_console) and runs
+   getty with login instead of a passwordless /bin/sh.
+ 
++BINDIR, PROC_MODULES and SYSNET make the paths overridable so
++tests/test-s31raptor.sh can run the webcam paths against stubs (33 new
++checks).
++
+ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+ ---
+- config/S31raptor        | 140 ++++++++++++++++++++++++++++++++++++----
+- tests/test-s31raptor.sh | 136 ++++++++++++++++++++++++++++++++++++++
+- 2 files changed, 262 insertions(+), 14 deletions(-)
++ config/S31raptor        | 162 +++++++++++++++++++++++++++++++----
++ tests/test-s31raptor.sh | 182 ++++++++++++++++++++++++++++++++++++++++
++ 2 files changed, 330 insertions(+), 14 deletions(-)
+ 
+ diff --git a/config/S31raptor b/config/S31raptor
+-index 3e6fac5..b447366 100755
++index 3e6fac5..3011dac 100755
+ --- a/config/S31raptor
+ +++ b/config/S31raptor
+ @@ -4,6 +4,9 @@
+@@ -65,7 +75,7 @@ index 3e6fac5..b447366 100755
+  	fi
+  	if [ $? -eq 0 ]; then
+  		printf "  %-4s started\n" "$name"
+-@@ -169,12 +172,101 @@ daemon_env() {
++@@ -169,12 +172,112 @@ daemon_env() {
+  	[ "$1" = rad ] && [ -f /usr/lib/libimp-nodbg.so ] && echo LD_PRELOAD=/usr/lib/libimp-nodbg.so
+  }
+  
+@@ -109,14 +119,22 @@ index 3e6fac5..b447366 100755
+ +			logger -t raptor "webcam refused: $dev is on the USB controller"
+ +			return 1
+ +		fi
+-+		# Older modules have no uac= parameter; they always bind the mic.
+-+		uac=0
+-+		config_bool webcam audio false && uac=1
+++		# Advertise what the rings carry: rwc reads their sizes (and
+++		# the sensor rate) and prints g_webcam's parameters. Older
+++		# modules take none of them; they advertise a fixed set and
+++		# always bind the mic.
+ +		if modinfo "$GADGET" 2>/dev/null | grep -q '^parm:.*uac'; then
+-+			modprobe "$GADGET" uac=$uac || return 1
+++			uac=0
+++			config_bool webcam audio false && uac=1
+++			modes=$("$BINDIR/rwc" -c "$CONF" --gadget-params 2>/dev/null)
+++			# shellcheck disable=SC2086 # word splitting intended
+++			modprobe "$GADGET" uac=$uac $modes || return 1
+++			printf "  %-4s advertising %s\n" "uvc" "${modes:-defaults}"
+ +		else
+ +			modprobe "$GADGET" || return 1
+ +		fi
+++		# A fresh gadget means a fresh enumeration: no session to resume
+++		rm -f "$RUNDIR/rwc.state"
+ +		sleep 1
+ +		usb-role -m device >/dev/null 2>&1
+ +		sleep 1
+@@ -145,6 +163,9 @@ index 3e6fac5..b447366 100755
+ +		usb-role -m host >/dev/null 2>&1
+ +		printf "  %-4s unloaded\n" "uvc"
+ +	fi
+++	# rwc resumes a committed session across its own restarts; with the
+++	# gadget gone (and its mode table possibly changed) that is void.
+++	rm -f "$RUNDIR/rwc.state"
+ +}
+ +
+ +# (Re)start the watchdog over the daemons that are running now.
+@@ -168,7 +189,7 @@ index 3e6fac5..b447366 100755
+  	printf "  %-4s started\n" "rvd"
+  
+  	# Wait for main ring (up to 5 seconds)
+-@@ -206,14 +298,18 @@ start() {
++@@ -206,14 +309,18 @@ start() {
+  	start_daemon rsp
+  	start_daemon rsr
+  
+@@ -192,7 +213,7 @@ index 3e6fac5..b447366 100755
+  
+  	run_hooks start
+  
+-@@ -248,12 +344,14 @@ watch() {
++@@ -248,12 +355,14 @@ watch() {
+  		keep=""
+  		for d in $watched; do
+  			if ! pidof "$d" >/dev/null; then
+@@ -208,7 +229,7 @@ index 3e6fac5..b447366 100755
+  				sleep 1
+  				protect "$d"
+  			fi
+-@@ -288,8 +386,9 @@ stop() {
++@@ -288,8 +397,9 @@ stop() {
+  
+  	run_hooks stop
+  
+@@ -220,7 +241,7 @@ index 3e6fac5..b447366 100755
+  		stop_daemon $d
+  	done
+  
+-@@ -313,8 +412,21 @@ case "$1" in
++@@ -313,8 +423,32 @@ case "$1" in
+  		shift
+  		watch "$@"
+  		;;
+@@ -236,18 +257,29 @@ index 3e6fac5..b447366 100755
+ +	webcam-stop)
+ +		webcam_down
+ +		pidof rvd >/dev/null && start_watch
+++		;;
+++	webcam-reload)
+++		# Re-advertise after the stream sizes changed: the host sees
+++		# the camera unplug and come back with the new modes.
+++		if ! pidof rvd >/dev/null; then
+++			echo "rvd is not running" >&2
+++			exit 1
+++		fi
+++		webcam_down
+++		webcam_up || exit 1
+++		start_watch
+ +		;;
+  	*)
+ -		echo "Usage: $0 {start|stop|restart}"
+-+		echo "Usage: $0 {start|stop|restart|webcam-start|webcam-stop}"
+++		echo "Usage: $0 {start|stop|restart|webcam-start|webcam-stop|webcam-reload}"
+  		exit 1
+  		;;
+  esac
+ diff --git a/tests/test-s31raptor.sh b/tests/test-s31raptor.sh
+-index bdcb93d..f3b83e9 100755
++index bdcb93d..9e5df13 100755
+ --- a/tests/test-s31raptor.sh
+ +++ b/tests/test-s31raptor.sh
+-@@ -137,6 +137,142 @@ s31 restart
++@@ -137,6 +137,188 @@ s31 restart
+  check "a missing hook directory is no error" grep -q 'Done' "$WORK/out"
+  mkdir "$WORK/hooks"
+  
+@@ -263,7 +295,18 @@ index bdcb93d..f3b83e9 100755
+ +	"$WORK/S31raptor" >"$WORK/S31raptor-wc"
+ +chmod 755 "$WORK/S31raptor-wc"
+ +mkdir -p "$WORK/sysnet"
+-+for d in rvd rwc; do printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/$d"; done
+++printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/rvd"
+++# rwc --gadget-params prints what $WORK/modes holds (nothing: exit 1)
+++cat >"$WORK/bin/rwc" <<EOF
+++#!/bin/sh
+++case " \$* " in
+++	*" --gadget-params "*)
+++		[ -s "$WORK/modes" ] || exit 1
+++		cat "$WORK/modes"
+++		;;
+++esac
+++exit 0
+++EOF
+ +cat >"$WORK/bin/raptorctl" <<EOF
+ +#!/bin/sh
+ +[ "\$1 \$2" = "config get" ] || exit 1
+@@ -308,9 +351,10 @@ index bdcb93d..f3b83e9 100755
+ +
+ +wreset() { # wreset <section.key=value>...
+ +	reset
+-+	rm -rf "$WORK/sysnet"/* "$WORK/old-module"
+++	rm -rf "$WORK/sysnet"/* "$WORK/old-module" "$WORK/run/rwc.state"
+ +	: >"$WORK/modules"
+ +	: >"$WORK/running"
+++	: >"$WORK/modes"
+ +	printf '%s\n' "$@" >"$WORK/conf"
+ +}
+ +wc31() { sh "$WORK/S31raptor-wc" "$1" >"$WORK/out" 2>&1; }
+@@ -335,6 +379,17 @@ index bdcb93d..f3b83e9 100755
+ +check "audio on: gadget loaded with the mic" traced "modprobe g_webcam uac=1"
+ +
+ +wreset webcam.enabled=true
+++echo "mjpeg=1280x720,640x360 h264= yuyv= fps=30,15" >"$WORK/modes"
+++wc31 start
+++check "modes from the rings are advertised" \
+++	traced "modprobe g_webcam uac=0 mjpeg=1280x720,640x360 h264= yuyv= fps=30,15"
+++check "the advertised modes are reported" grep -q 'advertising mjpeg=1280x720' "$WORK/out"
+++
+++wreset webcam.enabled=true
+++wc31 start
+++check "no ring answer: the gadget's defaults" sh -c "grep -qx 'modprobe g_webcam uac=0' '$TRACE'"
+++
+++wreset webcam.enabled=true
+ +touch "$WORK/old-module"
+ +wc31 start
+ +check "a module without uac= is loaded plain" sh -c "grep -qx 'modprobe g_webcam' '$TRACE'"
+@@ -355,8 +410,10 @@ index bdcb93d..f3b83e9 100755
+ +wreset webcam.enabled=true
+ +echo "g_webcam 40960 0 - Live 0x00000000" >"$WORK/modules"
+ +echo rvd >"$WORK/running"
+++echo "1 1 333333 1" >"$WORK/run/rwc.state"
+ +wc31 webcam-stop
+ +check "webcam-stop unloads the gadget" sh -c "! grep -q '^g_webcam ' '$WORK/modules'"
+++check "webcam-stop forgets rwc's saved session" test ! -e "$WORK/run/rwc.state"
+ +check "webcam-stop returns to host mode" traced "usb-role -m host"
+ +check "webcam-stop leaves rvd alone" sh -c "! grep -q 'ssd.*/rvd' '$TRACE'"
+ +
+@@ -368,6 +425,27 @@ index bdcb93d..f3b83e9 100755
+ +check "webcam-start does not restart rvd" sh -c "! grep -q 'ssd.*/rvd' '$TRACE'"
+ +
+ +wreset webcam.enabled=true
+++echo "g_webcam 40960 0 - Live 0x00000000" >"$WORK/modules"
+++echo rvd >"$WORK/running"
+++echo "mjpeg=640x360 h264= yuyv= fps=30" >"$WORK/modes"
+++echo "1 1 333333 1" >"$WORK/run/rwc.state"
+++wc31 webcam-reload
+++check "webcam-reload unloads, then loads the new modes" \
+++	test "$(line_of 'rmmod g_webcam')" -lt "$(line_of 'modprobe g_webcam uac=0 mjpeg=640x360')"
+++check "webcam-reload forgets the old session" test ! -e "$WORK/run/rwc.state"
+++
+++wreset webcam.enabled=true
+++echo "g_webcam 40960 0 - Live 0x00000000" >"$WORK/modules"
+++echo "1 1 333333 1" >"$WORK/run/rwc.state"
+++wc31 restart
+++check "a stack restart keeps rwc's saved session" test -e "$WORK/run/rwc.state"
+++
+++wreset webcam.enabled=true
+++echo "1 1 333333 1" >"$WORK/run/rwc.state"
+++wc31 start
+++check "a fresh gadget load drops a saved session" test ! -e "$WORK/run/rwc.state"
+++
+++wreset webcam.enabled=true
+ +rc=0
+ +wc31 webcam-start || rc=$?
+ +check "webcam-start without rvd fails" test "$rc" -ne 0
+diff --git a/package/thingino-raptor/0003-rwc-modes-from-g_webcam-parameters-latest-frame-delivery.patch b/package/thingino-raptor/0003-rwc-modes-from-g_webcam-parameters-latest-frame-delivery.patch
+new file mode 100644
+index 0000000..1b9608c
+--- /dev/null
++++ b/package/thingino-raptor/0003-rwc-modes-from-g_webcam-parameters-latest-frame-delivery.patch
+@@ -0,0 +1,2408 @@
++From 3cb27422872fe289ee1dd342af93e4c9d0dc82b5 Mon Sep 17 00:00:00 2001
++From: Chris <noreply@users.noreply.github.com>
++Date: Fri, 4 Dec 2026 14:14:11 -0600
++Subject: [PATCH 2/2] rwc: modes from g_webcam's parameters, latest-frame
++ delivery
++
++Modes. The format/frame table was a copy of webcam.c's descriptors and
++drifted from it (720p advertised with no 720p ring). It is now read
++back from /sys/module/g_webcam/parameters with the gadget's own rules
++(rwc_modes.c, unit tested), and each negotiated frame is served from
++the ring whose header reports exactly that codec and size; with no
++such ring nothing is sent rather than a frame of another size.
++"rwc --gadget-params" prints the parameters the init script loads the
++gadget with: the live rings' sizes, rates capped at the sensor's.
++
++Negotiation. GET_MIN/GET_MAX stay inside the probed format; GET_INFO
++and GET_LEN are answered; a repeated identical COMMIT keeps the
++buffers.
++
++Delivery.
++- No placeholder payloads: a gadget buffer is queued only with a real
++  frame (the 1-byte fillers reached hosts as broken JPEGs).
++- MJPEG/YUYV take the newest frame; skipped ones are counted, never
++  queued behind. Two buffers by default.
++- Frames are paced to the committed interval when the ring runs
++  faster; a slower ring is logged once.
++- One copy, ring (or encoder buffer) straight into the gadget buffer;
++  an oversized frame is dropped, not truncated.
++
++Recovery.
++- A host that stops reading (bulk hosts close silently) is detected
++  by a buffer not coming back within 2 s.
++- A replaced or stalled ring (rvd restart) is reattached by size, and
++  a committed stream whose ring is not up yet keeps looking.
++- The committed choice is saved in /run/rss/rwc.state and resumed
++  after an rwc restart, since bulk hosts never commit again.
++
++Status: state, connected/committed, delivered fps, queue depth, and
++counters for sessions, frames, bytes, stale/rate/busy drops, bad
++frames, USB errors, host timeouts, source stalls and per-frame
++processing time; plus the mode table with the ring behind each mode.
++
++Audio now defaults off ([webcam] audio = false).
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ rwc/Makefile           |    2 +-
++ rwc/rwc.h              |   39 +-
++ rwc/rwc_main.c         | 1231 +++++++++++++++++++++++++++++-----------
++ rwc/rwc_modes.c        |  287 ++++++++++
++ rwc/rwc_modes.h        |  103 ++++
++ tests/Makefile         |    3 +-
++ tests/main.c           |    2 +
++ tests/test_rwc_modes.c |  238 ++++++++
++ 8 files changed, 1534 insertions(+), 371 deletions(-)
++ create mode 100644 rwc/rwc_modes.c
++ create mode 100644 rwc/rwc_modes.h
++ create mode 100644 tests/test_rwc_modes.c
++
++diff --git a/rwc/Makefile b/rwc/Makefile
++index 2b60f70..36429ee 100644
++--- a/rwc/Makefile
+++++ b/rwc/Makefile
++@@ -1,4 +1,4 @@
++-SRCS := rwc_main.c
+++SRCS := rwc_main.c rwc_modes.c
++ OBJS := $(SRCS:.c=.o)
++ BIN  := rwc
++ 
++diff --git a/rwc/rwc.h b/rwc/rwc.h
++index 5f6368d..3d3927a 100644
++--- a/rwc/rwc.h
+++++ b/rwc/rwc.h
++@@ -77,36 +77,21 @@ struct uvc_streaming_control {
++ #define UVC_GET_CUR 0x81
++ #define UVC_GET_MIN 0x82
++ #define UVC_GET_MAX 0x83
+++#define UVC_GET_LEN 0x85
+++#define UVC_GET_INFO 0x86
++ #define UVC_GET_DEF 0x87
++ 
++-/* --------------------------------------------------------------------------
++- * Format / frame tables (must match webcam.c descriptors)
++- */
++-
++-#define RWC_FMT_MJPEG	1
++-#define RWC_FMT_H264	2
++-#define RWC_NUM_FORMATS 2
++-
++-#define RWC_FRAME_1080P 1
++-#define RWC_FRAME_360P	2
++-#define RWC_NUM_FRAMES	2
+++/* GET_INFO answer for probe/commit: supports GET and SET */
+++#define UVC_INFO_GET_SET 0x03
++ 
++-struct rwc_frame_info {
++-	uint16_t width;
++-	uint16_t height;
++-	uint32_t max_size;
++-};
++-
++-static const struct rwc_frame_info rwc_frames[RWC_NUM_FRAMES + 1] = {
++-	[0] = {0, 0, 0},
++-	[RWC_FRAME_1080P] = {1920, 1080, 1920 * 1080 * 2},
++-	[RWC_FRAME_360P] = {640, 360, 640 * 360 * 2},
++-};
+++/* Format/frame tables are built at runtime from g_webcam's module
+++ * parameters: see rwc_modes.h. */
++ 
++-/* Supported frame intervals (100ns units) */
++-#define RWC_INTERVAL_30FPS 333333
++-#define RWC_INTERVAL_25FPS 400000
++-#define RWC_INTERVAL_15FPS 666666
+++/* dwMaxPayloadTransferSize advertised on probe/commit. The gadget frames
+++ * bulk payloads at maxpacket*32 and ends a full one with a ZLP, which is
+++ * how hosts find payload boundaries; this is the value upstream tuned and
+++ * tested against Linux, Windows and browser hosts. */
+++#define RWC_MAX_PAYLOAD (64 * 1024)
++ 
++ /* --------------------------------------------------------------------------
++  * V4L2 buffer limits
++@@ -119,6 +104,8 @@ static const struct rwc_frame_info rwc_frames[RWC_NUM_FRAMES + 1] = {
++ struct rwc_buffer {
++ 	void *start;
++ 	size_t length;
+++	bool queued;	   /* with the gadget: QBUF'd, not yet DQBUF'd */
+++	int64_t queued_at; /* monotonic us, for the host-gone timeout */
++ };
++ 
++ #endif /* RWC_H */
++diff --git a/rwc/rwc_main.c b/rwc/rwc_main.c
++index c4d1e34..b9fdb44 100644
++--- a/rwc/rwc_main.c
+++++ b/rwc/rwc_main.c
++@@ -7,6 +7,17 @@
++  *
++  * Video: V4L2 UVC gadget interface (bulk endpoint)
++  * Audio: /dev/uac_mic char device (isochronous endpoint via kernel)
+++ *
+++ * The modes the host can pick are g_webcam's module parameters (see
+++ * rwc_modes.h); each negotiated frame is served from the ring whose
+++ * header reports exactly that codec and size, so a host is never handed
+++ * a frame of a size it did not ask for.
+++ *
+++ * Delivery keeps latency flat: a gadget buffer is queued only when it
+++ * holds a real frame, MJPEG always takes the newest frame in the ring
+++ * (older ones are counted as stale drops, never queued behind), frames
+++ * are paced to the committed interval when the ring runs faster, and a
+++ * host that stops reading is detected by its buffers not coming back.
++  */
++ 
++ #include <stdio.h>
++@@ -17,6 +28,7 @@
++ #include <fcntl.h>
++ #include <poll.h>
++ #include <signal.h>
+++#include <time.h>
++ #include <sys/ioctl.h>
++ #include <sys/mman.h>
++ 
++@@ -24,11 +36,47 @@
++ #include <rss_common.h>
++ 
++ #include "rwc.h"
+++#include "rwc_modes.h"
+++
+++#define RWC_MAX_RINGS	     8
+++#define RWC_HOST_TIMEOUT_US  2000000 /* a queued buffer this old: host stopped reading */
+++#define RWC_SOURCE_STALL_US  2000000 /* no new frame this long while streaming: reattach */
+++#define RWC_STATE_FILE	     RSS_RUN_DIR "/rwc.state"
+++#define RWC_COMPRESSED_FLOOR (512 * 1024)
++ 
++ /* --------------------------------------------------------------------------
++  * State
++  */
++ 
+++typedef struct {
+++	char name[24];
+++	rwc_kind_t kind;
+++	rss_ring_t *ring;
+++	uint64_t last_ws;
+++	int idle;
+++} rwc_ring_slot_t;
+++
+++typedef struct {
+++	uint64_t sessions;	/* streaming starts */
+++	uint64_t frames;	/* frames handed to the host */
+++	uint64_t bytes;
+++	uint64_t drop_stale;	/* skipped to send the newest frame */
+++	uint64_t drop_rate;	/* skipped to hold the committed rate */
+++	uint64_t drop_busy;	/* new frame while every buffer was with the host */
+++	uint64_t bad_frames;	/* not a JPEG, torn by the producer, or too large */
+++	uint64_t usb_errors;	/* failed QBUF/DQBUF/STREAMON */
+++	uint64_t host_timeouts; /* host stopped reading mid-stream */
+++	uint64_t source_stalls; /* ring stopped producing (producer restart) */
+++	uint64_t no_source;	/* commits with no ring of the negotiated size */
+++	uint32_t last_frame_bytes;
+++	uint32_t proc_us_last;	/* frame seen -> QBUF */
+++	uint32_t proc_us_max;
+++	double proc_us_avg;
+++	double fps;		/* delivered, over the last second */
+++	uint32_t win_frames;
+++	int64_t win_start;
+++} rwc_stats_t;
+++
++ typedef struct {
++ 	rss_config_t *cfg;
++ 	const char *config_path;
++@@ -37,39 +85,33 @@ typedef struct {
++ 	/* UVC device */
++ 	int uvc_fd;
++ 	char uvc_device[64];
+++	bool connected;
+++
+++	/* Modes the gadget advertises */
+++	rwc_modes_t modes;
++ 
++ 	/* V4L2 buffers */
++ 	struct rwc_buffer buffers[RWC_MAX_BUFFERS];
++ 	int buf_count;
+++	int buf_wanted;
++ 	bool streaming;
++-	int eagain_count;
++ 
++-	/* Negotiated format */
++-	uint8_t cur_format;
++-	uint8_t cur_frame;
++-	uint32_t cur_interval;
+++	/* Negotiation */
++ 	struct uvc_streaming_control probe;
++ 	struct uvc_streaming_control commit;
+++	rwc_choice_t cur;	/* what is streaming (valid while committed) */
+++	bool committed;		/* host committed and has not gone away */
++ 	uint8_t last_cs;
++ 
++-	/* Video rings — main (1080p) and sub (360p) */
++-	rss_ring_t *jpeg_ring;
++-	rss_ring_t *video_ring;
++-	rss_ring_t *jpeg_sub_ring;
++-	rss_ring_t *video_sub_ring;
+++	/* Video source */
+++	rwc_ring_slot_t rings[RWC_MAX_RINGS];
+++	int ring_count;
+++	rwc_ring_slot_t *src;	/* ring serving the current stream */
++ 	uint64_t read_seq;
++-	uint8_t *frame_buf;
++-	uint32_t frame_buf_size;
++-
++-	/* Video ring idle tracking */
++-	uint64_t jpeg_last_ws;
++-	uint64_t video_last_ws;
++-	uint64_t jpeg_sub_last_ws;
++-	uint64_t video_sub_last_ws;
++-	int jpeg_idle;
++-	int video_idle;
++-	int jpeg_sub_idle;
++-	int video_sub_idle;
+++	int64_t last_new_us;	/* last time the source ring advanced */
+++	int64_t next_due_us;	/* pacing: earliest time for the next frame */
+++	uint64_t busy_seq;	/* last seq counted as drop_busy */
+++	bool warned_slow_source;
++ 
++ 	/* Audio */
++ 	int mic_fd;
++@@ -80,49 +122,83 @@ typedef struct {
++ 	bool audio_enabled;
++ 	uint64_t audio_last_ws;
++ 	int audio_idle;
+++	const char *audio_name;
+++
+++	rwc_stats_t stats;
++ 
++ 	/* Control socket */
++ 	rss_ctrl_t *ctrl;
++ } rwc_state_t;
++ 
++-static void fill_streaming_control(struct uvc_streaming_control *ctrl, uint8_t format_idx,
++-				   uint8_t frame_idx, uint32_t interval)
+++static int64_t now_us(void)
++ {
++-	memset(ctrl, 0, sizeof(*ctrl));
++-	ctrl->bmHint = 1;
+++	struct timespec ts;
+++	clock_gettime(CLOCK_MONOTONIC, &ts);
+++	return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+++}
++ 
++-	if (format_idx < 1 || format_idx > RWC_NUM_FORMATS)
++-		format_idx = RWC_FMT_MJPEG;
++-	ctrl->bFormatIndex = format_idx;
+++static int start_streaming(rwc_state_t *st);
+++static void stop_streaming(rwc_state_t *st);
++ 
++-	if (frame_idx < 1 || frame_idx > RWC_NUM_FRAMES)
++-		frame_idx = RWC_FRAME_1080P;
++-	ctrl->bFrameIndex = frame_idx;
+++/* --------------------------------------------------------------------------
+++ * Negotiated state, kept across an rwc restart
+++ *
+++ * In bulk mode the host commits once and then only reads. If rwc restarts
+++ * (crash, stack restart) while the host keeps reading, it would never see
+++ * another COMMIT; the choice is therefore persisted and resumed. A host
+++ * that is in fact gone is caught by the host timeout. The init script
+++ * removes the file whenever the gadget (and so the mode table) changes.
+++ */
++ 
++-	if (interval <= RWC_INTERVAL_30FPS)
++-		interval = RWC_INTERVAL_30FPS;
++-	else if (interval <= RWC_INTERVAL_25FPS)
++-		interval = RWC_INTERVAL_25FPS;
+++static void state_save(const rwc_state_t *st)
+++{
+++	char tmp[] = RWC_STATE_FILE ".tmp";
+++	FILE *fp = fopen(tmp, "w");
+++	if (!fp)
+++		return;
+++	fprintf(fp, "%u %u %u %d\n", st->cur.format, st->cur.frame, st->cur.interval,
+++		st->committed ? 1 : 0);
+++	if (fclose(fp) == 0)
+++		rename(tmp, RWC_STATE_FILE);
++ 	else
++-		interval = RWC_INTERVAL_15FPS;
++-	ctrl->dwFrameInterval = interval;
+++		unlink(tmp);
+++}
+++
+++static bool state_load(rwc_state_t *st)
+++{
+++	unsigned f = 0, fr = 0, iv = 0;
+++	int committed = 0;
+++	FILE *fp = fopen(RWC_STATE_FILE, "r");
+++	if (!fp)
+++		return false;
+++	int n = fscanf(fp, "%u %u %u %d", &f, &fr, &iv, &committed);
+++	fclose(fp);
+++	if (n != 4 || !committed || !rwc_modes_frame(&st->modes, (int)f, (int)fr))
+++		return false;
+++	st->cur = rwc_modes_negotiate(&st->modes, (uint8_t)f, (uint8_t)fr, iv);
+++	return true;
+++}
+++
+++/* --------------------------------------------------------------------------
+++ * Probe / commit
+++ */
++ 
++-	ctrl->dwMaxVideoFrameSize = rwc_frames[frame_idx].max_size;
++-	ctrl->dwMaxPayloadTransferSize = 64 * 1024;
+++static void fill_streaming_control(const rwc_state_t *st, struct uvc_streaming_control *ctrl,
+++				   rwc_choice_t c)
+++{
+++	memset(ctrl, 0, sizeof(*ctrl));
+++	ctrl->bmHint = 1;
+++	ctrl->bFormatIndex = c.format;
+++	ctrl->bFrameIndex = c.frame;
+++	ctrl->dwFrameInterval = c.interval;
+++	ctrl->dwMaxVideoFrameSize = rwc_modes_max_frame_size(&st->modes, c);
+++	ctrl->dwMaxPayloadTransferSize = RWC_MAX_PAYLOAD;
++ 	ctrl->bmFramingInfo = 3;
++ 	ctrl->bPreferedVersion = 1;
++ 	ctrl->bMinVersion = 1;
++ 	ctrl->bMaxVersion = 1;
++ }
++ 
++-static int start_streaming(rwc_state_t *st);
++-static void stop_streaming(rwc_state_t *st);
++-static int uvc_open(rwc_state_t *st);
++-
++-/* --------------------------------------------------------------------------
++- * UVC event handlers
++- */
++-
++ static void handle_setup_event(rwc_state_t *st, const struct usb_ctrlrequest *req)
++ {
++ 	struct uvc_request_data resp;
++@@ -148,6 +224,7 @@ static void handle_setup_event(rwc_state_t *st, const struct usb_ctrlrequest *re
++ 
++ 	if (type & USB_DIR_IN) {
++ 		uint16_t len = (wLength < sizeof(sc)) ? wLength : sizeof(sc);
+++		rwc_choice_t c;
++ 
++ 		switch (request) {
++ 		case UVC_GET_CUR:
++@@ -155,23 +232,30 @@ static void handle_setup_event(rwc_state_t *st, const struct usb_ctrlrequest *re
++ 			resp.length = len;
++ 			break;
++ 		case UVC_GET_MIN:
++-			fill_streaming_control(&sc, RWC_FMT_MJPEG, RWC_FRAME_360P,
++-					       RWC_INTERVAL_15FPS);
++-			memcpy(resp.data, &sc, len);
++-			resp.length = len;
++-			break;
++ 		case UVC_GET_MAX:
++-			fill_streaming_control(&sc, RWC_FMT_H264, RWC_FRAME_1080P,
++-					       RWC_INTERVAL_30FPS);
+++			/* Bounds within the format being probed, not across
+++			 * formats: a host reading MAX must not be pointed at
+++			 * another format. */
+++			c = request == UVC_GET_MIN ? rwc_modes_min(&st->modes, st->probe.bFormatIndex)
+++						   : rwc_modes_max(&st->modes, st->probe.bFormatIndex);
+++			fill_streaming_control(st, &sc, c);
++ 			memcpy(resp.data, &sc, len);
++ 			resp.length = len;
++ 			break;
++ 		case UVC_GET_DEF:
++-			fill_streaming_control(&sc, RWC_FMT_MJPEG, RWC_FRAME_1080P,
++-					       RWC_INTERVAL_30FPS);
+++			fill_streaming_control(st, &sc, rwc_modes_negotiate(&st->modes, 1, 1, 0));
++ 			memcpy(resp.data, &sc, len);
++ 			resp.length = len;
++ 			break;
+++		case UVC_GET_LEN:
+++			resp.data[0] = UVC_STREAMING_CONTROL_SIZE;
+++			resp.data[1] = 0;
+++			resp.length = wLength < 2 ? wLength : 2;
+++			break;
+++		case UVC_GET_INFO:
+++			resp.data[0] = UVC_INFO_GET_SET;
+++			resp.length = wLength < 1 ? wLength : 1;
+++			break;
++ 		default:
++ 			resp.length = -1;
++ 			break;
++@@ -189,21 +273,38 @@ send:
++ static void handle_data_event(rwc_state_t *st, const struct uvc_request_data *data)
++ {
++ 	struct uvc_streaming_control proposed;
++-	struct uvc_streaming_control *target =
++-		(st->last_cs == UVC_VS_COMMIT_CONTROL) ? &st->commit : &st->probe;
+++	bool is_commit = st->last_cs == UVC_VS_COMMIT_CONTROL;
+++	struct uvc_streaming_control *target = is_commit ? &st->commit : &st->probe;
++ 
++-	/* Safe copy from potentially unaligned data */
++-	memcpy(&proposed, data->data, sizeof(proposed));
+++	/* Safe copy from potentially unaligned data; a short SET_CUR
+++	 * leaves the rest zero (interval 0 = default). */
+++	memset(&proposed, 0, sizeof(proposed));
+++	memcpy(&proposed, data->data,
+++	       data->length > 0 && (size_t)data->length < sizeof(proposed) ? (size_t)data->length
+++									  : sizeof(proposed));
++ 
++-	fill_streaming_control(target, proposed.bFormatIndex, proposed.bFrameIndex,
++-			       proposed.dwFrameInterval);
+++	rwc_choice_t c = rwc_modes_negotiate(&st->modes, proposed.bFormatIndex,
+++					     proposed.bFrameIndex, proposed.dwFrameInterval);
+++	fill_streaming_control(st, target, c);
++ 
++-	RSS_DEBUG("%s fmt=%u frm=%u int=%u",
++-		  st->last_cs == UVC_VS_COMMIT_CONTROL ? "COMMIT" : "PROBE", target->bFormatIndex,
++-		  target->bFrameIndex, target->dwFrameInterval);
+++	const rwc_frame_t *fr = rwc_modes_frame(&st->modes, c.format, c.frame);
+++	RSS_DEBUG("%s fmt=%u(%s) frm=%u(%ux%u) int=%u", is_commit ? "COMMIT" : "PROBE", c.format,
+++		  rwc_kind_name(rwc_modes_format(&st->modes, c.format)->kind), c.frame,
+++		  fr ? fr->width : 0, fr ? fr->height : 0, c.interval);
++ 
++ 	/* Bulk mode: start/restart streaming after COMMIT (no STREAMON event) */
++-	if (st->last_cs == UVC_VS_COMMIT_CONTROL) {
+++	if (is_commit) {
+++		bool same = st->streaming && st->cur.format == c.format &&
+++			    st->cur.frame == c.frame && st->cur.interval == c.interval;
+++		st->cur = c;
+++		st->committed = true;
+++		state_save(st);
+++		if (same) {
+++			/* Some hosts commit twice; keep the buffers, restart
+++			 * from the newest frame. */
+++			st->read_seq = 0;
+++			return;
+++		}
++ 		if (st->streaming)
++ 			stop_streaming(st);
++ 		RSS_INFO("COMMIT received, starting streaming");
++@@ -212,122 +313,238 @@ static void handle_data_event(rwc_state_t *st, const struct uvc_request_data *da
++ 	}
++ }
++ 
+++/* --------------------------------------------------------------------------
+++ * Rings
+++ */
+++
+++static rss_ring_t *try_open_ring(const char *name)
+++{
+++	rss_ring_t *ring = rss_ring_open(name);
+++	if (ring) {
+++		rss_ring_check_version(ring, name);
+++		const rss_ring_header_t *hdr = rss_ring_get_header(ring);
+++		RSS_INFO("ring %s: %ux%u codec=%u fps=%u/%u", name, hdr->width, hdr->height,
+++			 hdr->codec, hdr->fps_num, hdr->fps_den);
+++	}
+++	return ring;
+++}
+++
+++static void ring_add(rwc_state_t *st, const char *name, rwc_kind_t kind)
+++{
+++	if (!name || !*name || st->ring_count >= RWC_MAX_RINGS)
+++		return;
+++	for (int i = 0; i < st->ring_count; i++)
+++		if (strcmp(st->rings[i].name, name) == 0)
+++			return;
+++	rwc_ring_slot_t *s = &st->rings[st->ring_count++];
+++	memset(s, 0, sizeof(*s));
+++	rss_strlcpy(s->name, name, sizeof(s->name));
+++	s->kind = kind;
+++}
+++
+++/* Space-separated ring names from a config key. */
+++static void ring_add_list(rwc_state_t *st, const char *list, rwc_kind_t kind)
+++{
+++	char buf[128];
+++	rss_strlcpy(buf, list ? list : "", sizeof(buf));
+++	for (char *save = NULL, *tok = strtok_r(buf, " ,", &save); tok;
+++	     tok = strtok_r(NULL, " ,", &save))
+++		ring_add(st, tok, kind);
+++}
+++
+++static void ring_close(rwc_state_t *st, rwc_ring_slot_t *s)
+++{
+++	if (!s->ring)
+++		return;
+++	if (st->src == s && st->streaming)
+++		RSS_INFO("ring %s closed under the stream", s->name);
+++	rss_ring_close(s->ring);
+++	s->ring = NULL;
+++	s->idle = 0;
+++	s->last_ws = 0;
+++}
+++
+++/* Open what is missing, drop what a producer restart left stale. */
+++static void rings_refresh(rwc_state_t *st)
+++{
+++	for (int i = 0; i < st->ring_count; i++) {
+++		rwc_ring_slot_t *s = &st->rings[i];
+++		if (s->ring && rss_ring_stale(s->ring))
+++			ring_close(st, s);
+++		if (!s->ring)
+++			s->ring = try_open_ring(s->name);
+++	}
+++}
+++
+++static bool rings_any(const rwc_state_t *st)
+++{
+++	for (int i = 0; i < st->ring_count; i++)
+++		if (st->rings[i].ring)
+++			return true;
+++	return false;
+++}
+++
+++/* The ring whose header reports this kind and size. */
+++static rwc_ring_slot_t *ring_for(rwc_state_t *st, rwc_kind_t kind, uint16_t w, uint16_t h)
+++{
+++	for (int i = 0; i < st->ring_count; i++) {
+++		rwc_ring_slot_t *s = &st->rings[i];
+++		if (!s->ring || s->kind != kind)
+++			continue;
+++		const rss_ring_header_t *hdr = rss_ring_get_header(s->ring);
+++		if (hdr->width == w && hdr->height == h)
+++			return s;
+++	}
+++	return NULL;
+++}
+++
+++/* Close rings nobody writes to (their producer is gone); not the one
+++ * being streamed, which the stall check handles. */
+++static void rings_check_idle(rwc_state_t *st)
+++{
+++	for (int i = 0; i < st->ring_count; i++) {
+++		rwc_ring_slot_t *s = &st->rings[i];
+++		if (!s->ring || (st->streaming && st->src == s))
+++			continue;
+++		const rss_ring_header_t *hdr = rss_ring_get_header(s->ring);
+++		uint64_t ws =
+++			atomic_load_explicit((_Atomic uint64_t *)&hdr->write_seq, memory_order_acquire);
+++		s->idle = (ws == s->last_ws) ? s->idle + 1 : 0;
+++		s->last_ws = ws;
+++		if (s->idle >= 10) {
+++			RSS_DEBUG("%s ring idle, closing", s->name);
+++			ring_close(st, s);
+++		}
+++	}
+++}
+++
++ /* --------------------------------------------------------------------------
++  * V4L2 streaming start / stop
++  */
++ 
+++static void buffers_release(rwc_state_t *st)
+++{
+++	for (int i = 0; i < st->buf_count; i++) {
+++		if (st->buffers[i].start) {
+++			munmap(st->buffers[i].start, st->buffers[i].length);
+++			st->buffers[i].start = NULL;
+++		}
+++		st->buffers[i].queued = false;
+++	}
+++	struct v4l2_requestbuffers rb;
+++	memset(&rb, 0, sizeof(rb));
+++	rb.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+++	rb.memory = V4L2_MEMORY_MMAP;
+++	ioctl(st->uvc_fd, VIDIOC_REQBUFS, &rb);
+++}
+++
++ static int start_streaming(rwc_state_t *st)
++ {
++ 	struct v4l2_requestbuffers rb;
++ 	struct v4l2_format fmt;
++-	int i;
++-
++-	st->cur_format = st->commit.bFormatIndex;
++-	st->cur_frame = st->commit.bFrameIndex;
++-	st->cur_interval = st->commit.dwFrameInterval;
++-
++-	/* (Re)allocate frame buffer for negotiated resolution (~1 byte/pixel,
++-	 * well above worst-case JPEG/H.264 compressed size). */
++-	uint32_t need = rwc_frames[st->cur_frame].width * rwc_frames[st->cur_frame].height;
++-	if (need < 512 * 1024)
++-		need = 512 * 1024;
++-	if (need > st->frame_buf_size) {
++-		free(st->frame_buf);
++-		st->frame_buf = malloc(need);
++-		if (!st->frame_buf) {
++-			st->frame_buf_size = 0;
++-			RSS_ERROR("frame buffer alloc failed (%u bytes)", need);
++-			return -1;
++-		}
++-		st->frame_buf_size = need;
+++	const rwc_format_t *f = rwc_modes_format(&st->modes, st->cur.format);
+++	const rwc_frame_t *fr = rwc_modes_frame(&st->modes, st->cur.format, st->cur.frame);
+++
+++	if (!f || !fr)
+++		return -1;
+++
+++	rings_refresh(st);
+++	st->src = ring_for(st, f->kind, fr->width, fr->height);
+++	if (!st->src) {
+++		/* Never serve a frame of another size: the host would
+++		 * decode garbage. Retried as rings come and go. */
+++		st->stats.no_source++;
+++		RSS_ERROR("no %s ring of %ux%u (host committed it; check the stream sizes)",
+++			  rwc_kind_name(f->kind), fr->width, fr->height);
+++		return -1;
++ 	}
++ 
++ 	memset(&fmt, 0, sizeof(fmt));
++ 	fmt.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++-	fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
++-	fmt.fmt.pix.width = rwc_frames[st->cur_frame].width;
++-	fmt.fmt.pix.height = rwc_frames[st->cur_frame].height;
++-	fmt.fmt.pix.sizeimage = st->frame_buf_size;
+++	fmt.fmt.pix.width = fr->width;
+++	fmt.fmt.pix.height = fr->height;
++ 	fmt.fmt.pix.field = V4L2_FIELD_NONE;
++-
+++	if (f->kind == RWC_KIND_YUYV) {
+++		fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_YUYV;
+++		fmt.fmt.pix.bytesperline = fr->width * 2;
+++		fmt.fmt.pix.sizeimage = (uint32_t)fr->width * fr->height * 2;
+++	} else {
+++		/* The gadget only knows YUYV and MJPEG; for compressed data
+++		 * MJPEG just means "variable size, take sizeimage". */
+++		uint32_t need = (uint32_t)fr->width * fr->height;
+++		if (need < RWC_COMPRESSED_FLOOR)
+++			need = RWC_COMPRESSED_FLOOR;
+++		fmt.fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
+++		fmt.fmt.pix.sizeimage = need;
+++	}
++ 	if (ioctl(st->uvc_fd, VIDIOC_S_FMT, &fmt) < 0)
++ 		RSS_WARN("VIDIOC_S_FMT: %s", strerror(errno));
++-	else
++-		RSS_DEBUG("V4L2 format: %ux%u sizeimage=%u", fmt.fmt.pix.width, fmt.fmt.pix.height,
++-			  fmt.fmt.pix.sizeimage);
++ 
++ 	memset(&rb, 0, sizeof(rb));
++-	rb.count = st->buf_count;
+++	rb.count = st->buf_wanted;
++ 	rb.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++ 	rb.memory = V4L2_MEMORY_MMAP;
++-
++ 	if (ioctl(st->uvc_fd, VIDIOC_REQBUFS, &rb) < 0) {
++ 		RSS_ERROR("VIDIOC_REQBUFS: %s", strerror(errno));
+++		st->stats.usb_errors++;
++ 		return -1;
++ 	}
++-	st->buf_count = rb.count;
+++	st->buf_count = rb.count > RWC_MAX_BUFFERS ? RWC_MAX_BUFFERS : (int)rb.count;
++ 
++-	for (i = 0; i < st->buf_count; i++) {
+++	for (int i = 0; i < st->buf_count; i++) {
++ 		struct v4l2_buffer buf;
++ 
++ 		memset(&buf, 0, sizeof(buf));
++ 		buf.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++ 		buf.memory = V4L2_MEMORY_MMAP;
++ 		buf.index = i;
++-
++ 		if (ioctl(st->uvc_fd, VIDIOC_QUERYBUF, &buf) < 0) {
++ 			RSS_ERROR("VIDIOC_QUERYBUF %d: %s", i, strerror(errno));
++-			goto err_unmap;
+++			goto err;
++ 		}
++-
++ 		st->buffers[i].length = buf.length;
+++		st->buffers[i].queued = false;
++ 		st->buffers[i].start = mmap(NULL, buf.length, PROT_READ | PROT_WRITE, MAP_SHARED,
++ 					    st->uvc_fd, buf.m.offset);
++ 		if (st->buffers[i].start == MAP_FAILED) {
++ 			st->buffers[i].start = NULL;
++ 			RSS_ERROR("mmap buffer %d: %s", i, strerror(errno));
++-			goto err_unmap;
++-		}
++-
++-		/* Queue with bytesused=1 to avoid vb2 zero-bytesused warning.
++-		 * The actual payload is set when deliver_frame fills the buffer. */
++-		buf.bytesused = 1;
++-		if (ioctl(st->uvc_fd, VIDIOC_QBUF, &buf) < 0) {
++-			RSS_ERROR("VIDIOC_QBUF %d: %s", i, strerror(errno));
++-			goto err_unmap;
+++			goto err;
++ 		}
++ 	}
++ 
+++	/* Buffers stay with us until they hold a real frame: no placeholder
+++	 * payloads reach the host. */
++ 	int type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++ 	if (ioctl(st->uvc_fd, VIDIOC_STREAMON, &type) < 0) {
++ 		RSS_ERROR("VIDIOC_STREAMON: %s", strerror(errno));
++-		goto err_unmap;
+++		st->stats.usb_errors++;
+++		goto err;
++ 	}
++ 
+++	const rss_ring_header_t *hdr = rss_ring_get_header(st->src->ring);
++ 	st->read_seq = 0;
++-	st->eagain_count = 0;
+++	st->busy_seq = 0;
+++	st->next_due_us = 0;
+++	st->last_new_us = now_us();
++ 	st->streaming = true;
++-
++-	if (st->cur_format == RWC_FMT_H264 && st->video_ring)
++-		rss_ring_request_idr(st->video_ring);
++-
++-	RSS_INFO("streaming: %s %ux%u @ %u fps", st->cur_format == RWC_FMT_H264 ? "H.264" : "MJPEG",
++-		 rwc_frames[st->cur_frame].width, rwc_frames[st->cur_frame].height,
++-		 st->cur_interval ? 10000000 / st->cur_interval : 0);
++-
+++	st->warned_slow_source = false;
+++	st->stats.sessions++;
+++	st->stats.win_start = now_us();
+++	st->stats.win_frames = 0;
+++
+++	if (f->kind == RWC_KIND_H264)
+++		rss_ring_request_idr(st->src->ring);
+++
+++	RSS_INFO("streaming: %s %ux%u @ %u fps from ring %s (%ux%u @ %u/%u)",
+++		 rwc_kind_name(f->kind), fr->width, fr->height,
+++		 st->cur.interval ? 10000000 / st->cur.interval : 0, st->src->name, hdr->width,
+++		 hdr->height, hdr->fps_num, hdr->fps_den);
++ 	return 0;
++ 
++-err_unmap:
++-	for (int j = 0; j < i; j++) {
++-		if (st->buffers[j].start) {
++-			munmap(st->buffers[j].start, st->buffers[j].length);
++-			st->buffers[j].start = NULL;
++-		}
++-	}
++-	memset(&rb, 0, sizeof(rb));
++-	rb.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++-	rb.memory = V4L2_MEMORY_MMAP;
++-	ioctl(st->uvc_fd, VIDIOC_REQBUFS, &rb);
+++err:
+++	buffers_release(st);
+++	st->buf_count = 0;
++ 	return -1;
++ }
++ 
++@@ -338,24 +555,24 @@ static void stop_streaming(rwc_state_t *st)
++ 
++ 	int type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++ 	ioctl(st->uvc_fd, VIDIOC_STREAMOFF, &type);
++-
++-	for (int i = 0; i < st->buf_count; i++) {
++-		if (st->buffers[i].start) {
++-			munmap(st->buffers[i].start, st->buffers[i].length);
++-			st->buffers[i].start = NULL;
++-		}
++-	}
++-
++-	struct v4l2_requestbuffers rb;
++-	memset(&rb, 0, sizeof(rb));
++-	rb.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++-	rb.memory = V4L2_MEMORY_MMAP;
++-	ioctl(st->uvc_fd, VIDIOC_REQBUFS, &rb);
++-
+++	buffers_release(st);
+++	st->buf_count = 0;
++ 	st->streaming = false;
+++	st->src = NULL;
+++	st->stats.fps = 0;
++ 	RSS_INFO("streaming stopped");
++ }
++ 
+++/* The host is gone or stopped: forget the commit too. */
+++static void end_session(rwc_state_t *st, const char *why)
+++{
+++	if (st->streaming || st->committed)
+++		RSS_INFO("session ended: %s", why);
+++	stop_streaming(st);
+++	st->committed = false;
+++	state_save(st);
+++}
+++
++ /* --------------------------------------------------------------------------
++  * UVC event processing
++  */
++@@ -370,11 +587,13 @@ static void process_events(rwc_state_t *st)
++ 		switch (ev.type) {
++ 		case UVC_EVENT_CONNECT:
++ 			RSS_INFO("USB connected (speed %d)", uvc_ev->speed);
+++			st->connected = true;
++ 			break;
++ 
++ 		case UVC_EVENT_DISCONNECT:
++ 			RSS_INFO("USB disconnected");
++-			stop_streaming(st);
+++			st->connected = false;
+++			end_session(st, "disconnect");
++ 			break;
++ 
++ 		case UVC_EVENT_SETUP:
++@@ -387,13 +606,19 @@ static void process_events(rwc_state_t *st)
++ 
++ 		case UVC_EVENT_STREAMON:
++ 			RSS_INFO("STREAMON");
++-			if (start_streaming(st) < 0)
+++			if (!st->committed) {
+++				st->cur = rwc_modes_negotiate(&st->modes, st->commit.bFormatIndex,
+++							      st->commit.bFrameIndex,
+++							      st->commit.dwFrameInterval);
+++				st->committed = true;
+++			}
+++			if (!st->streaming && start_streaming(st) < 0)
++ 				RSS_ERROR("failed to start streaming");
++ 			break;
++ 
++ 		case UVC_EVENT_STREAMOFF:
++ 			RSS_INFO("STREAMOFF");
++-			stop_streaming(st);
+++			end_session(st, "streamoff");
++ 			break;
++ 
++ 		default:
++@@ -407,122 +632,228 @@ static void process_events(rwc_state_t *st)
++  * Video frame delivery
++  */
++ 
++-static void deliver_frame(rwc_state_t *st)
+++/* Take back every buffer the host has finished with. */
+++static void reclaim_buffers(rwc_state_t *st)
++ {
++-	rss_ring_t *ring;
++-	uint32_t length = 0;
++-	rss_ring_slot_t meta;
++ 	struct v4l2_buffer buf;
++-	uint32_t copy_len;
++-	int ret;
++ 
++-	bool use_sub = (st->cur_frame == RWC_FRAME_360P);
++-	if (st->cur_format == RWC_FMT_H264)
++-		ring = use_sub ? st->video_sub_ring : st->video_ring;
++-	else
++-		ring = use_sub ? st->jpeg_sub_ring : st->jpeg_ring;
++-	if (!ring)
+++	for (;;) {
+++		memset(&buf, 0, sizeof(buf));
+++		buf.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+++		buf.memory = V4L2_MEMORY_MMAP;
+++		if (ioctl(st->uvc_fd, VIDIOC_DQBUF, &buf) < 0) {
+++			if (errno != EAGAIN) {
+++				RSS_DEBUG("VIDIOC_DQBUF: %s", strerror(errno));
+++				st->stats.usb_errors++;
+++			}
+++			return;
+++		}
+++		if (buf.index < (unsigned)st->buf_count)
+++			st->buffers[buf.index].queued = false;
+++	}
+++}
+++
+++static int free_buffer(const rwc_state_t *st)
+++{
+++	for (int i = 0; i < st->buf_count; i++)
+++		if (!st->buffers[i].queued)
+++			return i;
+++	return -1;
+++}
+++
+++static int64_t oldest_queued(const rwc_state_t *st)
+++{
+++	int64_t oldest = 0;
+++	for (int i = 0; i < st->buf_count; i++)
+++		if (st->buffers[i].queued && (!oldest || st->buffers[i].queued_at < oldest))
+++			oldest = st->buffers[i].queued_at;
+++	return oldest;
+++}
+++
+++static void stats_frame(rwc_state_t *st, uint32_t bytes, int64_t t0, int64_t t1)
+++{
+++	rwc_stats_t *s = &st->stats;
+++	uint32_t us = (uint32_t)(t1 - t0);
+++
+++	s->frames++;
+++	s->bytes += bytes;
+++	s->last_frame_bytes = bytes;
+++	s->proc_us_last = us;
+++	if (us > s->proc_us_max)
+++		s->proc_us_max = us;
+++	s->proc_us_avg = s->proc_us_avg ? s->proc_us_avg * 0.95 + us * 0.05 : us;
+++	s->win_frames++;
+++}
+++
+++static void stats_tick(rwc_state_t *st, int64_t now)
+++{
+++	rwc_stats_t *s = &st->stats;
+++	int64_t span = now - s->win_start;
+++	if (span >= 1000000) {
+++		s->fps = s->win_frames * 1e6 / (double)span;
+++		s->win_frames = 0;
+++		s->win_start = now;
+++	}
+++}
+++
+++static void deliver_frame(rwc_state_t *st)
+++{
+++	const rwc_format_t *f = rwc_modes_format(&st->modes, st->cur.format);
+++	int64_t now = now_us();
+++
+++	reclaim_buffers(st);
+++	stats_tick(st, now);
+++
+++	/* A buffer the host never takes back: it stopped reading (bulk
+++	 * hosts close without telling the device). */
+++	int64_t oldest = oldest_queued(st);
+++	if (oldest && now - oldest > RWC_HOST_TIMEOUT_US) {
+++		st->stats.host_timeouts++;
+++		end_session(st, "host stopped reading");
++ 		return;
+++	}
++ 
+++	if (!st->src || !st->src->ring)
+++		return;
+++	rss_ring_t *ring = st->src->ring;
++ 	const rss_ring_header_t *rhdr = rss_ring_get_header(ring);
++ 	uint64_t wseq =
++ 		atomic_load_explicit((_Atomic uint64_t *)&rhdr->write_seq, memory_order_acquire);
++-	if (st->read_seq >= wseq)
++-		return;
++-
++-	memset(&buf, 0, sizeof(buf));
++-	buf.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
++-	buf.memory = V4L2_MEMORY_MMAP;
++ 
++-	if (ioctl(st->uvc_fd, VIDIOC_DQBUF, &buf) < 0) {
++-		if (errno == EAGAIN) {
++-			if (++st->eagain_count >= 100) {
++-				RSS_INFO("no host consumer, stopping streaming");
++-				stop_streaming(st);
++-			}
++-		} else {
++-			RSS_DEBUG("VIDIOC_DQBUF: %s", strerror(errno));
+++	if (st->read_seq >= wseq) {
+++		/* Nothing new. A producer that went quiet (rvd restarting,
+++		 * its ring replaced) is reattached by size. */
+++		if (now - st->last_new_us > RWC_SOURCE_STALL_US) {
+++			st->stats.source_stalls++;
+++			RSS_WARN("ring %s stalled, reattaching", st->src->name);
+++			rwc_ring_slot_t *old = st->src;
+++			ring_close(st, old);
+++			rings_refresh(st);
+++			const rwc_frame_t *fr =
+++				rwc_modes_frame(&st->modes, st->cur.format, st->cur.frame);
+++			st->src = ring_for(st, f->kind, fr->width, fr->height);
+++			st->read_seq = 0;
+++			st->last_new_us = now;
+++			if (st->src && f->kind == RWC_KIND_H264)
+++				rss_ring_request_idr(st->src->ring);
++ 		}
++ 		return;
++ 	}
++-	st->eagain_count = 0;
++-
++-	if (buf.index >= (unsigned)st->buf_count) {
++-		RSS_ERROR("DQBUF index %u out of range", buf.index);
++-		ioctl(st->uvc_fd, VIDIOC_QBUF, &buf);
+++	st->last_new_us = now;
+++
+++	int bi = free_buffer(st);
+++	if (bi < 0) {
+++		/* Every buffer is still with the host. Count the frame once;
+++		 * the next pass takes the newest anyway. */
+++		if (wseq != st->busy_seq) {
+++			st->stats.drop_busy++;
+++			st->busy_seq = wseq;
+++		}
++ 		return;
++ 	}
++ 
++-	/* Peek (zero-copy) for refmode rings, copy for embedded rings */
++-	const uint8_t *frame_data;
+++	bool compressed_seq = f->kind == RWC_KIND_H264;
+++	if (!compressed_seq) {
+++		/* Newest frame only: whatever queued up behind is stale. */
+++		if (st->read_seq + 1 < wseq) {
+++			if (st->read_seq)
+++				st->stats.drop_stale += wseq - 1 - st->read_seq;
+++			st->read_seq = wseq - 1;
+++		}
+++
+++		/* Pacing, only when the ring runs faster than the commit. */
+++		int64_t want_us = st->cur.interval / 10;
+++		int64_t src_us = rhdr->fps_num ? (int64_t)rhdr->fps_den * 1000000 / rhdr->fps_num
+++					       : want_us;
+++		if (src_us > want_us + want_us / 10 && !st->warned_slow_source) {
+++			RSS_WARN("ring %s runs at %u/%u fps, slower than the %lld fps the host asked for",
+++				 st->src->name, rhdr->fps_num, rhdr->fps_den,
+++				 (long long)(1000000 / (want_us ? want_us : 1)));
+++			st->warned_slow_source = true;
+++		}
+++		if (src_us * 11 < want_us * 10) {
+++			if (st->next_due_us && now < st->next_due_us - src_us / 2) {
+++				st->stats.drop_rate++;
+++				st->read_seq = wseq; /* skip it; a newer one comes */
+++				return;
+++			}
+++			st->next_due_us = (st->next_due_us && st->next_due_us + want_us > now)
+++						  ? st->next_due_us + want_us
+++						  : now + want_us;
+++		}
+++	}
+++
+++	struct rwc_buffer *ub = &st->buffers[bi];
+++	uint32_t length = 0;
+++	rss_ring_slot_t meta;
+++	const uint8_t *frame_data = NULL;
++ 	bool use_peek = (rhdr->flags & RSS_RING_FLAG_REFMODE);
++-	bool peeked = false;
+++	int ret;
++ 
+++	/* One copy: from the ring (or the encoder's buffer) straight into
+++	 * the gadget buffer. */
++ 	if (use_peek) {
++ 		ret = rss_ring_peek(ring, &st->read_seq, &frame_data, &length, &meta);
++-		peeked = (ret == 0);
+++		if (ret == RSS_EOVERFLOW && st->read_seq > 0) {
+++			st->read_seq--;
+++			ret = rss_ring_peek(ring, &st->read_seq, &frame_data, &length, &meta);
+++		}
+++		if (ret == 0 && length > ub->length) {
+++			rss_ring_peek_done(ring, &meta);
+++			ret = -ENOSPC;
+++		} else if (ret == 0) {
+++			memcpy(ub->start, frame_data, length);
+++			if (rss_ring_peek_done(ring, &meta) == RSS_EOVERFLOW) {
+++				/* The writer lapped the peek mid-copy: the copy is
+++				 * torn. Drop it; recover on a fresh IDR. */
+++				st->stats.bad_frames++;
+++				if (compressed_seq)
+++					rss_ring_request_idr(ring);
+++				return;
+++			}
+++		}
++ 	} else {
++-		ret = rss_ring_read(ring, &st->read_seq, st->frame_buf, st->frame_buf_size, &length,
+++		ret = rss_ring_read(ring, &st->read_seq, ub->start, (uint32_t)ub->length, &length,
++ 				    &meta);
++-		frame_data = st->frame_buf;
++-	}
++-	if (ret == RSS_EOVERFLOW && st->read_seq > 0) {
++-		st->read_seq--;
++-		if (use_peek) {
++-			ret = rss_ring_peek(ring, &st->read_seq, &frame_data, &length, &meta);
++-			peeked = (ret == 0);
++-		} else {
++-			ret = rss_ring_read(ring, &st->read_seq, st->frame_buf, st->frame_buf_size,
+++		if (ret == RSS_EOVERFLOW && st->read_seq > 0) {
+++			st->read_seq--;
+++			ret = rss_ring_read(ring, &st->read_seq, ub->start, (uint32_t)ub->length,
++ 					    &length, &meta);
++ 		}
++ 	}
++ 	if (ret == -ENOSPC) {
++-		/* Encoder restart raised the stride mid-life; the read already
++-		 * advanced past the frame. Grow so the next one fits. */
++-		uint8_t *bigger = realloc(st->frame_buf, length);
++-		if (bigger) {
++-			RSS_WARN("uvc: frame buffer %u -> %u after producer restart",
++-				 st->frame_buf_size, length);
++-			st->frame_buf = bigger;
++-			st->frame_buf_size = length;
++-		}
++-	}
++-	if (ret != 0 || length == 0) {
++-		buf.bytesused = 1;
++-		ioctl(st->uvc_fd, VIDIOC_QBUF, &buf);
+++		st->stats.bad_frames++;
+++		RSS_WARN("frame of %u bytes does not fit the %zu byte buffer, dropped", length,
+++			 ub->length);
+++		if (compressed_seq)
+++			rss_ring_request_idr(ring);
++ 		return;
++ 	}
++-
++-	if (st->cur_format == RWC_FMT_MJPEG &&
++-	    (length < 2 || frame_data[0] != 0xFF || frame_data[1] != 0xD8)) {
++-		RSS_DEBUG("bad JPEG (len=%u hdr=%02x%02x)", length, length > 0 ? frame_data[0] : 0,
++-			  length > 1 ? frame_data[1] : 0);
++-		if (peeked)
++-			rss_ring_peek_done(ring, &meta);
++-		buf.bytesused = 1;
++-		ioctl(st->uvc_fd, VIDIOC_QBUF, &buf);
+++	if (ret != 0 || length == 0)
++ 		return;
++-	}
++-
++-	copy_len = length;
++-	if (copy_len > st->buffers[buf.index].length) {
++-		RSS_WARN("frame truncated: %u > %zu", length, st->buffers[buf.index].length);
++-		copy_len = st->buffers[buf.index].length;
++-	}
++ 
++-	memcpy(st->buffers[buf.index].start, frame_data, copy_len);
++-	if (peeked && rss_ring_peek_done(ring, &meta) == RSS_EOVERFLOW) {
++-		/* The writer lapped the peek mid-copy: the copy is torn.
++-		 * Hand the host a placeholder and recover on a fresh IDR. */
++-		rss_ring_request_idr(ring);
++-		buf.bytesused = 1;
++-		ioctl(st->uvc_fd, VIDIOC_QBUF, &buf);
+++	const uint8_t *p = ub->start;
+++	if (f->kind == RWC_KIND_MJPEG && (length < 4 || p[0] != 0xFF || p[1] != 0xD8)) {
+++		st->stats.bad_frames++;
+++		RSS_DEBUG("bad JPEG (len=%u hdr=%02x%02x)", length, p[0], p[1]);
++ 		return;
++ 	}
++-	buf.bytesused = copy_len;
++ 
++-	if (ioctl(st->uvc_fd, VIDIOC_QBUF, &buf) < 0)
+++	struct v4l2_buffer buf;
+++	memset(&buf, 0, sizeof(buf));
+++	buf.type = V4L2_BUF_TYPE_VIDEO_OUTPUT;
+++	buf.memory = V4L2_MEMORY_MMAP;
+++	buf.index = bi;
+++	buf.bytesused = length;
+++	if (ioctl(st->uvc_fd, VIDIOC_QBUF, &buf) < 0) {
+++		st->stats.usb_errors++;
++ 		RSS_WARN("VIDIOC_QBUF: %s", strerror(errno));
+++		return;
+++	}
+++	int64_t t1 = now_us();
+++	ub->queued = true;
+++	ub->queued_at = t1;
+++	stats_frame(st, length, now, t1);
++ }
++ 
++ /* --------------------------------------------------------------------------
++@@ -560,43 +891,18 @@ static void feed_audio(rwc_state_t *st)
++ 	}
++ }
++ 
++-/* --------------------------------------------------------------------------
++- * Ring management
++- */
++-
++-static rss_ring_t *try_open_ring(const char *name)
++-{
++-	rss_ring_t *ring = rss_ring_open(name);
++-	if (ring) {
++-		rss_ring_check_version(ring, name);
++-		const rss_ring_header_t *hdr = rss_ring_get_header(ring);
++-		RSS_INFO("ring %s: %ux%u codec=%u fps=%u/%u", name, hdr->width, hdr->height,
++-			 hdr->codec, hdr->fps_num, hdr->fps_den);
++-	}
++-	return ring;
++-}
++-
++-/* Check ring for idle (no new writes) and close after threshold */
++-static void check_ring_idle(rss_ring_t **ring, uint64_t *last_ws, int *idle_count, const char *name)
+++static void audio_check_idle(rwc_state_t *st)
++ {
++-	if (!*ring)
+++	if (!st->audio_ring)
++ 		return;
++-
++-	const rss_ring_header_t *hdr = rss_ring_get_header(*ring);
++-	uint64_t ws =
++-		atomic_load_explicit((_Atomic uint64_t *)&hdr->write_seq, memory_order_acquire);
++-
++-	if (ws == *last_ws)
++-		(*idle_count)++;
++-	else
++-		*idle_count = 0;
++-	*last_ws = ws;
++-
++-	if (*idle_count >= 10) {
++-		RSS_DEBUG("%s ring idle, closing", name);
++-		rss_ring_close(*ring);
++-		*ring = NULL;
++-		*idle_count = 0;
+++	const rss_ring_header_t *hdr = rss_ring_get_header(st->audio_ring);
+++	uint64_t ws = atomic_load_explicit((_Atomic uint64_t *)&hdr->write_seq, memory_order_acquire);
+++	st->audio_idle = (ws == st->audio_last_ws) ? st->audio_idle + 1 : 0;
+++	st->audio_last_ws = ws;
+++	if (st->audio_idle >= 10 || rss_ring_stale(st->audio_ring)) {
+++		rss_ring_close(st->audio_ring);
+++		st->audio_ring = NULL;
+++		st->audio_idle = 0;
++ 	}
++ }
++ 
++@@ -629,7 +935,7 @@ static int uvc_open(rwc_state_t *st)
++ 		}
++ 	}
++ 
++-	fill_streaming_control(&st->probe, RWC_FMT_MJPEG, RWC_FRAME_1080P, RWC_INTERVAL_30FPS);
+++	fill_streaming_control(st, &st->probe, rwc_modes_negotiate(&st->modes, 1, 1, 0));
++ 	st->commit = st->probe;
++ 
++ 	RSS_INFO("UVC device %s opened", st->uvc_device);
++@@ -648,20 +954,78 @@ static int ctrl_handler(const char *cmd_json, char *resp, int resp_size, void *u
++ 	if (rc >= 0)
++ 		return rc;
++ 
+++	const rwc_format_t *f = st->committed ? rwc_modes_format(&st->modes, st->cur.format) : NULL;
+++	const rwc_frame_t *fr =
+++		st->committed ? rwc_modes_frame(&st->modes, st->cur.format, st->cur.frame) : NULL;
++ 	char res_str[16];
++-	snprintf(res_str, sizeof(res_str), "%ux%u",
++-		 st->streaming ? rwc_frames[st->cur_frame].width : 0,
++-		 st->streaming ? rwc_frames[st->cur_frame].height : 0);
+++	snprintf(res_str, sizeof(res_str), "%ux%u", fr ? fr->width : 0, fr ? fr->height : 0);
++ 
++ 	cJSON *r = cJSON_CreateObject();
++ 	if (!r)
++ 		return rss_ctrl_resp_error(resp, resp_size, "out of memory");
++ 	cJSON_AddStringToObject(r, "status", "ok");
+++	cJSON_AddBoolToObject(r, "connected", st->connected);
+++	cJSON_AddBoolToObject(r, "committed", st->committed);
++ 	cJSON_AddBoolToObject(r, "streaming", st->streaming);
++-	cJSON_AddStringToObject(r, "format", st->cur_format == RWC_FMT_H264 ? "h264" : "mjpeg");
+++	cJSON_AddStringToObject(r, "state",
+++				st->streaming && st->src ? "streaming"
+++				: st->committed		 ? "no-source"
+++				: st->connected		 ? "idle"
+++							 : "disconnected");
+++	cJSON_AddStringToObject(r, "format", f ? rwc_kind_name(f->kind) : "");
++ 	cJSON_AddStringToObject(r, "resolution", res_str);
++-	cJSON_AddNumberToObject(r, "fps", st->cur_interval ? 10000000 / st->cur_interval : 0);
++-	cJSON_AddBoolToObject(r, "audio", st->audio_enabled);
+++	cJSON_AddNumberToObject(r, "fps", st->committed && st->cur.interval
+++						  ? 10000000 / st->cur.interval
+++						  : 0);
+++	cJSON_AddNumberToObject(r, "fps_delivered", st->streaming ? st->stats.fps : 0);
+++	cJSON_AddStringToObject(r, "ring", st->src ? st->src->name : "");
+++	cJSON_AddBoolToObject(r, "audio", st->audio_enabled && st->mic_fd >= 0);
+++
+++	int queued = 0;
+++	for (int i = 0; i < st->buf_count; i++)
+++		queued += st->buffers[i].queued;
+++	cJSON_AddNumberToObject(r, "buffers", st->buf_count);
+++	cJSON_AddNumberToObject(r, "queue_depth", queued);
+++
+++	cJSON *s = cJSON_AddObjectToObject(r, "stats");
+++	if (s) {
+++		cJSON_AddNumberToObject(s, "sessions", (double)st->stats.sessions);
+++		cJSON_AddNumberToObject(s, "frames", (double)st->stats.frames);
+++		cJSON_AddNumberToObject(s, "bytes", (double)st->stats.bytes);
+++		cJSON_AddNumberToObject(s, "drop_stale", (double)st->stats.drop_stale);
+++		cJSON_AddNumberToObject(s, "drop_rate", (double)st->stats.drop_rate);
+++		cJSON_AddNumberToObject(s, "drop_busy", (double)st->stats.drop_busy);
+++		cJSON_AddNumberToObject(s, "bad_frames", (double)st->stats.bad_frames);
+++		cJSON_AddNumberToObject(s, "usb_errors", (double)st->stats.usb_errors);
+++		cJSON_AddNumberToObject(s, "host_timeouts", (double)st->stats.host_timeouts);
+++		cJSON_AddNumberToObject(s, "source_stalls", (double)st->stats.source_stalls);
+++		cJSON_AddNumberToObject(s, "no_source", (double)st->stats.no_source);
+++		cJSON_AddNumberToObject(s, "last_frame_bytes", st->stats.last_frame_bytes);
+++		cJSON_AddNumberToObject(s, "proc_us_last", st->stats.proc_us_last);
+++		cJSON_AddNumberToObject(s, "proc_us_avg", (int)st->stats.proc_us_avg);
+++		cJSON_AddNumberToObject(s, "proc_us_max", st->stats.proc_us_max);
+++	}
+++
+++	cJSON *modes = cJSON_AddArrayToObject(r, "modes");
+++	for (int fi = 1; modes && fi <= st->modes.nformats; fi++) {
+++		const rwc_format_t *mf = rwc_modes_format(&st->modes, fi);
+++		for (int i = 1; i <= mf->nframes; i++) {
+++			const rwc_frame_t *mfr = rwc_modes_frame(&st->modes, fi, i);
+++			cJSON *m = cJSON_CreateObject();
+++			if (!m)
+++				break;
+++			char wh[16];
+++			snprintf(wh, sizeof(wh), "%ux%u", mfr->width, mfr->height);
+++			cJSON_AddStringToObject(m, "format", rwc_kind_name(mf->kind));
+++			cJSON_AddStringToObject(m, "resolution", wh);
+++			cJSON *rates = cJSON_AddArrayToObject(m, "fps");
+++			for (int k = 0; rates && k < mfr->nintervals; k++)
+++				cJSON_AddItemToArray(rates, cJSON_CreateNumber(10000000 / mfr->intervals[k]));
+++			rwc_ring_slot_t *src = ring_for(st, mf->kind, mfr->width, mfr->height);
+++			cJSON_AddStringToObject(m, "ring", src ? src->name : "");
+++			cJSON_AddItemToArray(modes, m);
+++		}
+++	}
++ 	return rss_ctrl_resp_json(resp, resp_size, r);
++ }
++ 
++@@ -671,8 +1035,8 @@ static int ctrl_handler(const char *cmd_json, char *resp, int resp_size, void *u
++ 
++ static void audio_init(rwc_state_t *st, const char *ring_name)
++ {
++-	/* Check for /dev/uac_mic first — no point waiting for ring if
++-	 * the kernel UAC function isn't loaded */
+++	/* Check for /dev/uac_mic first — g_webcam loaded with uac=0 has no
+++	 * microphone, and there is no point waiting for the ring then */
++ 	st->mic_fd = open("/dev/uac_mic", O_WRONLY | O_NONBLOCK);
++ 	if (st->mic_fd < 0) {
++ 		RSS_INFO("no /dev/uac_mic (audio disabled)");
++@@ -715,6 +1079,164 @@ disable:
++ 	st->audio_enabled = false;
++ }
++ 
+++/* Candidate rings; each is matched to a mode by its header's size. The
+++ * single-name keys of older configs still count. */
+++static void rings_from_config(rwc_state_t *st, rss_config_t *cfg)
+++{
+++	ring_add_list(st, rss_config_get_str(cfg, "webcam", "jpeg_streams", "jpeg0 jpeg1 jpeg2"),
+++		      RWC_KIND_MJPEG);
+++	ring_add(st, rss_config_get_str(cfg, "webcam", "jpeg_stream", NULL), RWC_KIND_MJPEG);
+++	ring_add(st, rss_config_get_str(cfg, "webcam", "jpeg_sub_stream", NULL), RWC_KIND_MJPEG);
+++	if (rss_config_get_bool(cfg, "webcam", "h264", true)) {
+++		ring_add_list(st,
+++			      rss_config_get_str(cfg, "webcam", "h264_streams", "main sub stream2"),
+++			      RWC_KIND_H264);
+++		ring_add(st, rss_config_get_str(cfg, "webcam", "h264_stream", NULL), RWC_KIND_H264);
+++		ring_add(st, rss_config_get_str(cfg, "webcam", "h264_sub_stream", NULL),
+++			 RWC_KIND_H264);
+++	}
+++	ring_add_list(st, rss_config_get_str(cfg, "webcam", "yuyv_streams", ""), RWC_KIND_YUYV);
+++}
+++
+++/* --------------------------------------------------------------------------
+++ * --gadget-params: what g_webcam should advertise, from the live rings
+++ *
+++ * The init script loads the gadget with this output, so the host is only
+++ * offered sizes some ring actually produces, and only rates the sensor
+++ * reaches. Prints nothing (exit 1) when no ring is up; the gadget then
+++ * takes its defaults.
+++ */
+++
+++static int append_size(char *buf, size_t size, uint32_t w, uint32_t h)
+++{
+++	char item[16];
+++	snprintf(item, sizeof(item), "%ux%u", w, h);
+++	/* no duplicates: two rings of one size are one mode */
+++	for (const char *p = buf; (p = strstr(p, item)) != NULL; p += strlen(item))
+++		if ((p == buf || p[-1] == ',') && (p[strlen(item)] == ',' || !p[strlen(item)]))
+++			return 0;
+++	size_t n = strlen(buf);
+++	snprintf(buf + n, size - n, "%s%s", n ? "," : "", item);
+++	return 1;
+++}
+++
+++static int print_gadget_params(const char *config_path)
+++{
+++	static rwc_state_t st;
+++	rss_config_t *cfg = rss_config_load(config_path);
+++	if (!cfg) {
+++		fprintf(stderr, "rwc: cannot load %s\n", config_path);
+++		return 1;
+++	}
+++	memset(&st, 0, sizeof(st));
+++	rss_log_init("rwc", RSS_LOG_WARN, RSS_LOG_TARGET_STDERR, NULL);
+++	rings_from_config(&st, cfg);
+++
+++	/* rvd publishes the JPEG rings a moment after the main ring */
+++	bool have_jpeg = false;
+++	for (int attempt = 0; attempt < 30 && !have_jpeg; attempt++) {
+++		rings_refresh(&st);
+++		for (int i = 0; i < st.ring_count; i++)
+++			if (st.rings[i].ring && st.rings[i].kind == RWC_KIND_MJPEG)
+++				have_jpeg = true;
+++		if (!have_jpeg)
+++			usleep(100000);
+++	}
+++
+++	char lists[RWC_KIND_COUNT][160] = {{0}};
+++	uint32_t max_fps = 0;
+++	int counts[RWC_KIND_COUNT] = {0};
+++
+++	/* Largest first: selection sort over the open rings per kind */
+++	for (int k = 0; k < RWC_KIND_COUNT; k++) {
+++		bool used[RWC_MAX_RINGS] = {false};
+++		for (;;) {
+++			int best = -1;
+++			uint32_t best_area = 0;
+++			for (int i = 0; i < st.ring_count; i++) {
+++				if (used[i] || !st.rings[i].ring || st.rings[i].kind != (rwc_kind_t)k)
+++					continue;
+++				const rss_ring_header_t *h = rss_ring_get_header(st.rings[i].ring);
+++				uint32_t area = h->width * h->height;
+++				if (h->width < 16 || h->height < 16 || (h->width & 1) || (h->height & 1))
+++					continue;
+++				if (best < 0 || area > best_area) {
+++					best = i;
+++					best_area = area;
+++				}
+++			}
+++			if (best < 0)
+++				break;
+++			used[best] = true;
+++			const rss_ring_header_t *h = rss_ring_get_header(st.rings[best].ring);
+++			if (counts[k] < RWC_MAX_FRAMES)
+++				counts[k] += append_size(lists[k], sizeof(lists[k]), h->width, h->height);
+++			if (k == RWC_KIND_H264 && h->fps_den) {
+++				uint32_t f = (h->fps_num + h->fps_den - 1) / h->fps_den;
+++				if (f > max_fps)
+++					max_fps = f;
+++			}
+++		}
+++	}
+++
+++	/* With H.264 not advertised, its rings were not opened: take the
+++	 * sensor rate from the main video ring directly. */
+++	if (!max_fps) {
+++		rss_ring_t *mr =
+++			rss_ring_open(rss_config_get_str(cfg, "webcam", "sensor_ring", "main"));
+++		if (mr) {
+++			const rss_ring_header_t *h = rss_ring_get_header(mr);
+++			if (h->fps_den)
+++				max_fps = (h->fps_num + h->fps_den - 1) / h->fps_den;
+++			rss_ring_close(mr);
+++		}
+++	}
+++
+++	/* Offered rates: the configured list, capped at what the sensor
+++	 * streams (the H.264 rings run at sensor rate) */
+++	const char *want = rss_config_get_str(cfg, "webcam", "fps", "30,25,20,15,10");
+++	char fps[64] = "";
+++	char wbuf[64];
+++	bool capped = false, has_max = false;
+++	rss_strlcpy(wbuf, want, sizeof(wbuf));
+++	for (char *save = NULL, *tok = strtok_r(wbuf, " ,", &save); tok;
+++	     tok = strtok_r(NULL, " ,", &save)) {
+++		long r = strtol(tok, NULL, 10);
+++		if (r < 1 || r > 60)
+++			continue;
+++		if (max_fps && (uint32_t)r > max_fps) {
+++			capped = true;
+++			continue;
+++		}
+++		if (max_fps && (uint32_t)r == max_fps)
+++			has_max = true;
+++		size_t n = strlen(fps);
+++		snprintf(fps + n, sizeof(fps) - n, "%s%ld", n ? "," : "", r);
+++	}
+++	/* A rate above the sensor's was asked for: offer the sensor's own
+++	 * rate in its place rather than only the slower ones. */
+++	if (capped && !has_max && max_fps <= 60) {
+++		char tmp[64];
+++		snprintf(tmp, sizeof(tmp), "%u%s%s", max_fps, fps[0] ? "," : "", fps);
+++		rss_strlcpy(fps, tmp, sizeof(fps));
+++	}
+++
+++	int rc = 1;
+++	if ((lists[RWC_KIND_MJPEG][0] || lists[RWC_KIND_H264][0] || lists[RWC_KIND_YUYV][0]) &&
+++	    fps[0]) {
+++		/* An empty list must be passed explicitly, or the gadget
+++		 * falls back to its default for that format. */
+++		printf("mjpeg=%s h264=%s yuyv=%s fps=%s\n", lists[RWC_KIND_MJPEG],
+++		       lists[RWC_KIND_H264], lists[RWC_KIND_YUYV], fps);
+++		rc = 0;
+++	}
+++	for (int i = 0; i < st.ring_count; i++)
+++		if (st.rings[i].ring)
+++			rss_ring_close(st.rings[i].ring);
+++	rss_config_free(cfg);
+++	return rc;
+++}
+++
++ /* --------------------------------------------------------------------------
++  * Main
++  */
++@@ -724,6 +1246,17 @@ int main(int argc, char **argv)
++ 	rss_daemon_ctx_t ctx;
++ 	int ret;
++ 
+++	/* One-shot helper for the init script, before any daemon setup */
+++	for (int i = 1; i < argc; i++) {
+++		if (strcmp(argv[i], "--gadget-params") == 0) {
+++			const char *path = RSS_CONFIG_PATH;
+++			for (int j = 1; j + 1 < argc; j++)
+++				if (strcmp(argv[j], "-c") == 0)
+++					path = argv[j + 1];
+++			return print_gadget_params(path);
+++		}
+++	}
+++
++ 	ret = rss_daemon_init(&ctx, "rwc", argc, argv, NULL);
++ 	if (ret != 0)
++ 		return ret < 0 ? 1 : 0;
++@@ -734,30 +1267,46 @@ int main(int argc, char **argv)
++ 		return 0;
++ 	}
++ 
++-	rwc_state_t st = {0};
+++	static rwc_state_t st;
+++	memset(&st, 0, sizeof(st));
++ 	st.cfg = ctx.cfg;
++ 	st.config_path = ctx.config_path;
++ 	st.running = ctx.running;
++ 	st.uvc_fd = -1;
++ 	st.mic_fd = -1;
++ 
+++	/* Modes: exactly what the loaded gadget advertises */
+++	const char *params = rss_config_get_str(ctx.cfg, "webcam", "gadget_params", RWC_GADGET_PARAMS);
+++	if (rwc_modes_load_sysfs(&st.modes, params) < 0) {
+++		RSS_FATAL("cannot build the mode table from %s", params);
+++		rss_config_free(ctx.cfg);
+++		rss_daemon_cleanup("rwc");
+++		return 1;
+++	}
+++	{
+++		char desc[1024];
+++		rwc_modes_describe(&st.modes, desc, sizeof(desc));
+++		for (char *save = NULL, *line = strtok_r(desc, "\n", &save); line;
+++		     line = strtok_r(NULL, "\n", &save))
+++			RSS_INFO("mode: %s", line);
+++	}
+++
++ 	/* Config */
++ 	const char *dev = rss_config_get_str(ctx.cfg, "webcam", "device", "/dev/video0");
++ 	rss_strlcpy(st.uvc_device, dev, sizeof(st.uvc_device));
++ 
++-	st.buf_count = rss_config_get_int(ctx.cfg, "webcam", "buffers", 4);
++-	if (st.buf_count < 2)
++-		st.buf_count = 2;
++-	if (st.buf_count > RWC_MAX_BUFFERS)
++-		st.buf_count = RWC_MAX_BUFFERS;
+++	/* Two buffers: one on the wire, one filling. More only adds frames
+++	 * waiting in the gadget, i.e. latency. */
+++	st.buf_wanted = rss_config_get_int(ctx.cfg, "webcam", "buffers", 2);
+++	if (st.buf_wanted < 2)
+++		st.buf_wanted = 2;
+++	if (st.buf_wanted > RWC_MAX_BUFFERS)
+++		st.buf_wanted = RWC_MAX_BUFFERS;
++ 
++-	const char *jpeg_name = rss_config_get_str(ctx.cfg, "webcam", "jpeg_stream", "jpeg0");
++-	const char *h264_name = rss_config_get_str(ctx.cfg, "webcam", "h264_stream", "main");
++-	const char *jpeg_sub_name =
++-		rss_config_get_str(ctx.cfg, "webcam", "jpeg_sub_stream", "jpeg1");
++-	const char *h264_sub_name = rss_config_get_str(ctx.cfg, "webcam", "h264_sub_stream", "sub");
++-	st.audio_enabled = rss_config_get_bool(ctx.cfg, "webcam", "audio", true);
++-	const char *audio_name = rss_config_get_str(ctx.cfg, "webcam", "audio_stream", "audio");
+++	rings_from_config(&st, ctx.cfg);
+++
+++	st.audio_enabled = rss_config_get_bool(ctx.cfg, "webcam", "audio", false);
+++	st.audio_name = rss_config_get_str(ctx.cfg, "webcam", "audio_stream", "audio");
++ 
++ 	/* Open UVC device */
++ 	if (uvc_open(&st) < 0) {
++@@ -769,21 +1318,13 @@ int main(int argc, char **argv)
++ 
++ 	/* Open video rings (retry up to 30s) */
++ 	for (int attempt = 0; attempt < 30 && *st.running; attempt++) {
++-		if (!st.jpeg_ring)
++-			st.jpeg_ring = try_open_ring(jpeg_name);
++-		if (!st.video_ring)
++-			st.video_ring = try_open_ring(h264_name);
++-		if (!st.jpeg_sub_ring)
++-			st.jpeg_sub_ring = try_open_ring(jpeg_sub_name);
++-		if (!st.video_sub_ring)
++-			st.video_sub_ring = try_open_ring(h264_sub_name);
++-		if (st.jpeg_ring || st.video_ring)
+++		rings_refresh(&st);
+++		if (rings_any(&st))
++ 			break;
++ 		RSS_DEBUG("waiting for video rings...");
++ 		sleep(1);
++ 	}
++-
++-	if (!st.jpeg_ring && !st.video_ring) {
+++	if (!rings_any(&st)) {
++ 		RSS_FATAL("no video rings available");
++ 		close(st.uvc_fd);
++ 		rss_config_free(ctx.cfg);
++@@ -791,24 +1332,30 @@ int main(int argc, char **argv)
++ 		return 1;
++ 	}
++ 
++-	/* Frame buffer is allocated/resized in start_streaming based on
++-	 * the negotiated resolution. */
++-
++ 	/* Audio setup */
++ 	if (st.audio_enabled)
++-		audio_init(&st, audio_name);
+++		audio_init(&st, st.audio_name);
++ 
++ 	/* Control socket */
++ 	rss_mkdir_p(RSS_RUN_DIR);
++ 	st.ctrl = rss_ctrl_listen(RSS_RUN_DIR "/rwc.sock");
++ 
++-	RSS_INFO("rwc running (jpeg=%s/%s video=%s/%s audio=%s)", st.jpeg_ring ? "yes" : "no",
++-		 st.jpeg_sub_ring ? "yes" : "no", st.video_ring ? "yes" : "no",
++-		 st.video_sub_ring ? "yes" : "no", st.audio_enabled ? "yes" : "no");
+++	/* A host may still be reading from before a restart */
+++	if (state_load(&st)) {
+++		st.committed = true;
+++		fill_streaming_control(&st, &st.commit, st.cur);
+++		st.probe = st.commit;
+++		RSS_INFO("resuming the session committed before the restart");
+++		if (start_streaming(&st) < 0)
+++			RSS_WARN("resume failed; waiting for the host to commit again");
+++	}
+++
+++	RSS_INFO("rwc running (%d video ring(s), audio=%s)", st.ring_count,
+++		 st.audio_enabled ? "yes" : "no");
++ 
++ 	/* ---- Main loop ---- */
++ 
++-	int reconnect_tick = 0;
+++	int64_t last_refresh = now_us();
++ 
++ 	while (*st.running) {
++ 		struct pollfd fds[2];
++@@ -827,7 +1374,7 @@ int main(int argc, char **argv)
++ 			}
++ 		}
++ 
++-		int timeout = st.streaming ? 5 : 500;
+++		int timeout = st.streaming ? 4 : 250;
++ 		int n = poll(fds, nfds, timeout);
++ 
++ 		if (n < 0) {
++@@ -849,47 +1396,45 @@ int main(int argc, char **argv)
++ 				feed_audio(&st);
++ 		}
++ 
++-		/* Ring reconnection (~every 2s at 50ms/tick when streaming) */
++-		if (++reconnect_tick >= 40) {
++-			reconnect_tick = 0;
++-
++-			if (!st.jpeg_ring)
++-				st.jpeg_ring = try_open_ring(jpeg_name);
++-			if (!st.video_ring)
++-				st.video_ring = try_open_ring(h264_name);
++-			if (!st.jpeg_sub_ring)
++-				st.jpeg_sub_ring = try_open_ring(jpeg_sub_name);
++-			if (!st.video_sub_ring)
++-				st.video_sub_ring = try_open_ring(h264_sub_name);
++-			if (st.audio_enabled && !st.audio_ring)
++-				st.audio_ring = try_open_ring(audio_name);
++-
++-			check_ring_idle(&st.jpeg_ring, &st.jpeg_last_ws, &st.jpeg_idle, "jpeg");
++-			check_ring_idle(&st.video_ring, &st.video_last_ws, &st.video_idle, "video");
++-			check_ring_idle(&st.jpeg_sub_ring, &st.jpeg_sub_last_ws, &st.jpeg_sub_idle,
++-					"jpeg_sub");
++-			check_ring_idle(&st.video_sub_ring, &st.video_sub_last_ws,
++-					&st.video_sub_idle, "video_sub");
++-			if (st.audio_enabled)
++-				check_ring_idle(&st.audio_ring, &st.audio_last_ws, &st.audio_idle,
++-						"audio");
+++		/* Every 2 s: rings, idle, and a committed stream that found no
+++		 * source yet (rvd still coming up with the right sizes). */
+++		int64_t now = now_us();
+++		if (now - last_refresh >= 2000000) {
+++			last_refresh = now;
+++			rings_refresh(&st);
+++			rings_check_idle(&st);
+++			if (st.audio_enabled) {
+++				if (!st.audio_ring && st.mic_fd >= 0)
+++					st.audio_ring = try_open_ring(st.audio_name);
+++				audio_check_idle(&st);
+++			}
+++			if (st.committed && !st.streaming && start_streaming(&st) == 0)
+++				RSS_INFO("source available, streaming resumed");
+++			if (st.streaming && !st.src) {
+++				/* The stall reattach found no ring yet: keep looking */
+++				const rwc_format_t *cf = rwc_modes_format(&st.modes, st.cur.format);
+++				const rwc_frame_t *cfr =
+++					rwc_modes_frame(&st.modes, st.cur.format, st.cur.frame);
+++				st.src = ring_for(&st, cf->kind, cfr->width, cfr->height);
+++				if (st.src) {
+++					RSS_INFO("reattached to ring %s", st.src->name);
+++					st.read_seq = 0;
+++					st.last_new_us = now;
+++					if (cf->kind == RWC_KIND_H264)
+++						rss_ring_request_idr(st.src->ring);
+++				}
+++			}
++ 		}
++ 	}
++ 
++ 	/* ---- Cleanup ---- */
++ 
++ 	RSS_INFO("rwc shutting down");
++-	stop_streaming(&st);
++-	free(st.frame_buf);
+++	stop_streaming(&st); /* the commit stays saved for a restart */
++ 	free(st.audio_buf);
++-	if (st.jpeg_ring)
++-		rss_ring_close(st.jpeg_ring);
++-	if (st.video_ring)
++-		rss_ring_close(st.video_ring);
++-	if (st.jpeg_sub_ring)
++-		rss_ring_close(st.jpeg_sub_ring);
++-	if (st.video_sub_ring)
++-		rss_ring_close(st.video_sub_ring);
+++	for (int i = 0; i < st.ring_count; i++)
+++		if (st.rings[i].ring)
+++			rss_ring_close(st.rings[i].ring);
++ 	if (st.audio_ring)
++ 		rss_ring_close(st.audio_ring);
++ 	if (st.mic_fd >= 0)
++diff --git a/rwc/rwc_modes.c b/rwc/rwc_modes.c
++new file mode 100644
++index 0000000..cc14202
++--- /dev/null
+++++ b/rwc/rwc_modes.c
++@@ -0,0 +1,287 @@
+++/*
+++ * rwc_modes.c — see rwc_modes.h. Mirrors g_webcam's descriptor rules.
+++ */
+++
+++#include <stdio.h>
+++#include <stdlib.h>
+++#include <string.h>
+++
+++#include "rwc_modes.h"
+++
+++static const char *const kind_names[RWC_KIND_COUNT] = {"mjpeg", "h264", "yuyv"};
+++
+++const char *rwc_kind_name(rwc_kind_t k)
+++{
+++	return (k >= 0 && k < RWC_KIND_COUNT) ? kind_names[k] : "?";
+++}
+++
+++/* "WxH,WxH": same acceptance as g_webcam's webcam_parse_frames */
+++static int parse_sizes(const char *list, uint16_t w_out[], uint16_t h_out[], int *n_out)
+++{
+++	const char *p = list ? list : "";
+++	int n = 0;
+++
+++	while (*p) {
+++		char *end;
+++		unsigned long w, h;
+++
+++		while (*p == ',' || *p == ' ' || *p == '\n')
+++			p++;
+++		if (!*p)
+++			break;
+++		w = strtoul(p, &end, 10);
+++		if (end == p || *end != 'x')
+++			return -1;
+++		p = end + 1;
+++		h = strtoul(p, &end, 10);
+++		if (end == p)
+++			return -1;
+++		p = end;
+++		if (w < 16 || h < 16 || w > 4096 || h > 4096 || (w & 1) || (h & 1))
+++			return -1;
+++		if (n >= RWC_MAX_FRAMES)
+++			return -1;
+++		w_out[n] = (uint16_t)w;
+++		h_out[n] = (uint16_t)h;
+++		n++;
+++		if (*p && *p != ',' && *p != ' ' && *p != '\n')
+++			return -1;
+++	}
+++	*n_out = n;
+++	return 0;
+++}
+++
+++/* "30,25,15" -> intervals, fastest first, deduplicated */
+++static int parse_rates(const char *list, uint32_t iv[], int *n_out)
+++{
+++	const char *p = list ? list : "";
+++	int n = 0;
+++
+++	while (*p) {
+++		char *end;
+++		unsigned long r;
+++
+++		while (*p == ',' || *p == ' ' || *p == '\n')
+++			p++;
+++		if (!*p)
+++			break;
+++		r = strtoul(p, &end, 10);
+++		if (end == p || r < 1 || r > 60 || (*end && *end != ',' && *end != ' ' && *end != '\n'))
+++			return -1;
+++		p = end;
+++		if (n >= RWC_MAX_RATES)
+++			return -1;
+++		iv[n++] = 10000000u / (uint32_t)r;
+++	}
+++	if (!n)
+++		return -1;
+++	for (int i = 1; i < n; i++) {
+++		uint32_t v = iv[i];
+++		int j = i;
+++		for (; j > 0 && iv[j - 1] > v; j--)
+++			iv[j] = iv[j - 1];
+++		iv[j] = v;
+++	}
+++	int k = 1;
+++	for (int i = 1; i < n; i++)
+++		if (iv[i] != iv[k - 1])
+++			iv[k++] = iv[i];
+++	*n_out = k;
+++	return 0;
+++}
+++
+++int rwc_modes_build(rwc_modes_t *m, const char *mjpeg, const char *h264, const char *yuyv,
+++		    const char *fps, uint32_t yuyv_max_rate)
+++{
+++	const char *lists[RWC_KIND_COUNT] = {
+++		mjpeg ? mjpeg : RWC_DEFAULT_MJPEG,
+++		h264 ? h264 : RWC_DEFAULT_H264,
+++		yuyv ? yuyv : RWC_DEFAULT_YUYV,
+++	};
+++	uint32_t iv[RWC_MAX_RATES];
+++	int niv;
+++
+++	memset(m, 0, sizeof(*m));
+++	if (parse_rates(fps ? fps : RWC_DEFAULT_FPS, iv, &niv) < 0)
+++		return -1;
+++
+++	for (int k = 0; k < RWC_KIND_COUNT; k++) {
+++		uint16_t w[RWC_MAX_FRAMES], h[RWC_MAX_FRAMES];
+++		int n;
+++
+++		if (parse_sizes(lists[k], w, h, &n) < 0)
+++			return -1;
+++
+++		rwc_format_t *f = &m->formats[m->nformats];
+++		memset(f, 0, sizeof(*f));
+++		f->kind = (rwc_kind_t)k;
+++		for (int i = 0; i < n; i++) {
+++			rwc_frame_t *fr = &f->frames[f->nframes];
+++			fr->width = w[i];
+++			fr->height = h[i];
+++			fr->nintervals = 0;
+++			for (int r = 0; r < niv; r++) {
+++				if (k == RWC_KIND_YUYV) {
+++					uint64_t rate =
+++						(uint64_t)w[i] * h[i] * 2 * 10000000u / iv[r];
+++					if (rate > yuyv_max_rate)
+++						continue;
+++				}
+++				fr->intervals[fr->nintervals++] = iv[r];
+++			}
+++			if (fr->nintervals)
+++				f->nframes++;
+++		}
+++		if (f->nframes)
+++			m->nformats++;
+++	}
+++	return m->nformats ? 0 : -1;
+++}
+++
+++/* Read a sysfs parameter into buf; NULL when it does not exist. */
+++static const char *read_param(const char *dir, const char *name, char *buf, size_t size)
+++{
+++	char path[256];
+++	FILE *fp;
+++
+++	snprintf(path, sizeof(path), "%s/%s", dir, name);
+++	fp = fopen(path, "r");
+++	if (!fp)
+++		return NULL;
+++	size_t n = fread(buf, 1, size - 1, fp);
+++	fclose(fp);
+++	buf[n] = '\0';
+++	while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == ' '))
+++		buf[--n] = '\0';
+++	/* charp parameters read back "(null)" when set to NULL */
+++	if (strcmp(buf, "(null)") == 0)
+++		buf[0] = '\0';
+++	return buf;
+++}
+++
+++int rwc_modes_load_sysfs(rwc_modes_t *m, const char *dir)
+++{
+++	char mj[256], hv[256], yu[256], fp[64], mr[32];
+++	const char *s_mj = read_param(dir, "mjpeg", mj, sizeof(mj));
+++	const char *s_h = read_param(dir, "h264", hv, sizeof(hv));
+++	const char *s_y = read_param(dir, "yuyv", yu, sizeof(yu));
+++	const char *s_f = read_param(dir, "fps", fp, sizeof(fp));
+++	const char *s_r = read_param(dir, "yuyv_max_rate", mr, sizeof(mr));
+++	uint32_t rate = s_r ? (uint32_t)strtoul(s_r, NULL, 10) : RWC_DEFAULT_YUYV_MAX_RATE;
+++
+++	return rwc_modes_build(m, s_mj, s_h, s_y, s_f, rate);
+++}
+++
+++const rwc_format_t *rwc_modes_format(const rwc_modes_t *m, int format_index)
+++{
+++	if (format_index < 1 || format_index > m->nformats)
+++		return NULL;
+++	return &m->formats[format_index - 1];
+++}
+++
+++const rwc_frame_t *rwc_modes_frame(const rwc_modes_t *m, int format_index, int frame_index)
+++{
+++	const rwc_format_t *f = rwc_modes_format(m, format_index);
+++	if (!f || frame_index < 1 || frame_index > f->nframes)
+++		return NULL;
+++	return &f->frames[frame_index - 1];
+++}
+++
+++static uint32_t nearest_interval(const rwc_frame_t *fr, uint32_t want)
+++{
+++	if (!want)
+++		return fr->intervals[0];
+++	uint32_t best = fr->intervals[0];
+++	uint32_t best_d = want > best ? want - best : best - want;
+++	for (int i = 1; i < fr->nintervals; i++) {
+++		uint32_t v = fr->intervals[i];
+++		uint32_t d = want > v ? want - v : v - want;
+++		if (d < best_d) {
+++			best = v;
+++			best_d = d;
+++		}
+++	}
+++	return best;
+++}
+++
+++rwc_choice_t rwc_modes_negotiate(const rwc_modes_t *m, uint8_t format, uint8_t frame,
+++				 uint32_t interval)
+++{
+++	rwc_choice_t c = {0, 0, 0};
+++
+++	if (!m->nformats)
+++		return c;
+++	if (!rwc_modes_format(m, format))
+++		format = 1;
+++	if (!rwc_modes_frame(m, format, frame))
+++		frame = 1;
+++	c.format = format;
+++	c.frame = frame;
+++	c.interval = nearest_interval(rwc_modes_frame(m, format, frame), interval);
+++	return c;
+++}
+++
+++static rwc_choice_t corner(const rwc_modes_t *m, uint8_t format, bool largest)
+++{
+++	rwc_choice_t c = {0, 0, 0};
+++	const rwc_format_t *f;
+++
+++	if (!m->nformats)
+++		return c;
+++	if (!rwc_modes_format(m, format))
+++		format = 1;
+++	f = rwc_modes_format(m, format);
+++
+++	int pick = 0;
+++	for (int i = 1; i < f->nframes; i++) {
+++		uint32_t a = (uint32_t)f->frames[i].width * f->frames[i].height;
+++		uint32_t b = (uint32_t)f->frames[pick].width * f->frames[pick].height;
+++		if (largest ? a > b : a < b)
+++			pick = i;
+++	}
+++	const rwc_frame_t *fr = &f->frames[pick];
+++	c.format = format;
+++	c.frame = (uint8_t)(pick + 1);
+++	/* fastest for the largest corner, slowest for the smallest */
+++	c.interval = largest ? fr->intervals[0] : fr->intervals[fr->nintervals - 1];
+++	return c;
+++}
+++
+++rwc_choice_t rwc_modes_min(const rwc_modes_t *m, uint8_t format)
+++{
+++	return corner(m, format, false);
+++}
+++
+++rwc_choice_t rwc_modes_max(const rwc_modes_t *m, uint8_t format)
+++{
+++	return corner(m, format, true);
+++}
+++
+++uint32_t rwc_modes_max_frame_size(const rwc_modes_t *m, rwc_choice_t c)
+++{
+++	const rwc_frame_t *fr = rwc_modes_frame(m, c.format, c.frame);
+++	return fr ? (uint32_t)fr->width * fr->height * 2 : 0;
+++}
+++
+++int rwc_modes_describe(const rwc_modes_t *m, char *buf, int size)
+++{
+++	int off = 0;
+++
+++	if (size > 0)
+++		buf[0] = '\0';
+++	for (int f = 0; f < m->nformats && off < size; f++) {
+++		const rwc_format_t *fmt = &m->formats[f];
+++		for (int i = 0; i < fmt->nframes && off < size; i++) {
+++			const rwc_frame_t *fr = &fmt->frames[i];
+++			off += snprintf(buf + off, (size_t)(size - off), "format %d %s frame %d %ux%u ",
+++					f + 1, rwc_kind_name(fmt->kind), i + 1, fr->width,
+++					fr->height);
+++			for (int r = 0; r < fr->nintervals && off < size; r++)
+++				off += snprintf(buf + off, (size_t)(size - off), "%s%u",
+++						r ? "," : "", 10000000u / fr->intervals[r]);
+++			if (off < size)
+++				off += snprintf(buf + off, (size_t)(size - off), "\n");
+++		}
+++	}
+++	return off < size ? off : size - 1;
+++}
++diff --git a/rwc/rwc_modes.h b/rwc/rwc_modes.h
++new file mode 100644
++index 0000000..c9e5509
++--- /dev/null
+++++ b/rwc/rwc_modes.h
++@@ -0,0 +1,103 @@
+++/*
+++ * rwc_modes.h — UVC format/frame table shared with the g_webcam gadget
+++ *
+++ * g_webcam builds its streaming descriptors from module parameters
+++ * (mjpeg=, h264=, yuyv=, fps=, yuyv_max_rate=). This module reads the same
+++ * parameters back from sysfs and applies the same rules, so the format and
+++ * frame indices rwc negotiates are the ones the host saw:
+++ *
+++ *   - formats are numbered from 1 in the order MJPEG, H.264, YUYV, a format
+++ *     whose list is empty (or left with no frame) being skipped;
+++ *   - frames are numbered from 1 in list order within their format;
+++ *   - every frame offers every rate in fps (fastest first, duplicates
+++ *     dropped), except YUYV frames, which drop the rates whose
+++ *     w*h*2*fps exceeds yuyv_max_rate; a YUYV frame left with no rate is
+++ *     not advertised and takes no index.
+++ *
+++ * A kernel without these parameters advertises the old fixed set, which
+++ * is what the defaults below describe.
+++ *
+++ * Pure functions, no I/O except rwc_modes_load_sysfs, so the negotiation
+++ * rules are unit tested on the host (tests/test_rwc_modes.c).
+++ */
+++#ifndef RWC_MODES_H
+++#define RWC_MODES_H
+++
+++#include <stdbool.h>
+++#include <stdint.h>
+++
+++#define RWC_MAX_FRAMES 8 /* per format, as g_webcam */
+++#define RWC_MAX_RATES  8
+++
+++#define RWC_DEFAULT_MJPEG	  "1920x1080,640x360"
+++#define RWC_DEFAULT_H264	  "1920x1080,640x360"
+++#define RWC_DEFAULT_YUYV	  ""
+++#define RWC_DEFAULT_FPS		  "30,25,15"
+++#define RWC_DEFAULT_YUYV_MAX_RATE 24000000u
+++
+++#define RWC_GADGET_PARAMS "/sys/module/g_webcam/parameters"
+++
+++typedef enum {
+++	RWC_KIND_MJPEG = 0,
+++	RWC_KIND_H264 = 1,
+++	RWC_KIND_YUYV = 2,
+++	RWC_KIND_COUNT
+++} rwc_kind_t;
+++
+++typedef struct {
+++	uint16_t width;
+++	uint16_t height;
+++	int nintervals;
+++	uint32_t intervals[RWC_MAX_RATES]; /* 100 ns units, fastest first */
+++} rwc_frame_t;
+++
+++typedef struct {
+++	rwc_kind_t kind;
+++	int nframes;
+++	rwc_frame_t frames[RWC_MAX_FRAMES];
+++} rwc_format_t;
+++
+++typedef struct {
+++	int nformats;
+++	rwc_format_t formats[RWC_KIND_COUNT]; /* formats[i] has index i + 1 */
+++} rwc_modes_t;
+++
+++/* The probe/commit fields rwc negotiates (subset of UVC 1.0 Table 4-47). */
+++typedef struct {
+++	uint8_t format;	   /* 1-based */
+++	uint8_t frame;	   /* 1-based, within format */
+++	uint32_t interval; /* 100 ns units */
+++} rwc_choice_t;
+++
+++/* Build the table from the parameter strings. NULL strings take the
+++ * defaults. Returns 0, or -1 for a list g_webcam would also refuse. */
+++int rwc_modes_build(rwc_modes_t *m, const char *mjpeg, const char *h264, const char *yuyv,
+++		    const char *fps, uint32_t yuyv_max_rate);
+++
+++/* Build from <dir>/{mjpeg,h264,yuyv,fps,yuyv_max_rate}; a missing dir or
+++ * file means an older module and takes the default. */
+++int rwc_modes_load_sysfs(rwc_modes_t *m, const char *dir);
+++
+++const rwc_format_t *rwc_modes_format(const rwc_modes_t *m, int format_index);
+++const rwc_frame_t *rwc_modes_frame(const rwc_modes_t *m, int format_index, int frame_index);
+++
+++/* Settle a host proposal on something advertised: an unknown format or
+++ * frame takes the first, the interval the nearest offered (0 = default,
+++ * the fastest). */
+++rwc_choice_t rwc_modes_negotiate(const rwc_modes_t *m, uint8_t format, uint8_t frame,
+++				 uint32_t interval);
+++
+++/* The slowest / fastest corner of a format, for GET_MIN / GET_MAX. */
+++rwc_choice_t rwc_modes_min(const rwc_modes_t *m, uint8_t format);
+++rwc_choice_t rwc_modes_max(const rwc_modes_t *m, uint8_t format);
+++
+++/* Largest frame the host must accept for a choice (dwMaxVideoFrameSize):
+++ * w*h*2, as the gadget's dwMaxVideoFrameBufferSize. */
+++uint32_t rwc_modes_max_frame_size(const rwc_modes_t *m, rwc_choice_t c);
+++
+++const char *rwc_kind_name(rwc_kind_t k);
+++
+++/* Render the table, one "format N kind frame M WxH fps,fps" per line. */
+++int rwc_modes_describe(const rwc_modes_t *m, char *buf, int size);
+++
+++#endif /* RWC_MODES_H */
++diff --git a/tests/Makefile b/tests/Makefile
++index d029433..c051b19 100644
++--- a/tests/Makefile
+++++ b/tests/Makefile
++@@ -15,7 +15,7 @@ SAN_FLAGS = $(RAPTOR_SAN_ADDRESS)
++ endif
++ 
++ CFLAGS = -Wall -Wextra -std=$(RAPTOR_STD) -D_GNU_SOURCE -g $(SAN_FLAGS) $(RAPTOR_SAN_EXTRA) \
++-         -I../rmr -I../rcd -I../rtd -I../ric -I../rwd -I../rsp -I../rvd -I../../raptor-hal/include \
+++         -I../rmr -I../rcd -I../rtd -I../ric -I../rwd -I../rsp -I../rvd -I../rwc -I../../raptor-hal/include \
++          -I../../raptor-common/include -I../../raptor-common/third_party/monocypher \
++          -I../../raptor-ipc/include -I.
++ LDFLAGS = $(SAN_FLAGS) -lpthread -lrt -lm -Wl,--wrap=fdatasync,--wrap=fsync
++@@ -24,6 +24,7 @@ TEST_SRCS = main.c test_rtp_info.c test_rsd_net.c test_rsd_conn.c test_rsd_tls_i
++             test_ctrl.c test_sign.c test_storage.c test_timelapse.c test_sendq.c test_idr_recovery.c test_rwd_sendq.c test_rwd_pacer.c test_rwd_rtcp.c test_rad_clock.c test_media_clock.c test_resync.c test_vui.c \
++             test_backchannel.c test_config.c test_rhd_slots.c test_gps.c test_rtd_sim.c test_io.c test_ethcam.c test_streams.c \
++             test_ring_size.c ../rvd/rvd_ring_size.c \
+++            test_rwc_modes.c ../rwc/rwc_modes.c \
++             test_frame_result.c ../rvd/rvd_frame_result.c \
++             test_ivs_poll.c test_ivs_rate.c \
++             test_ivs_raw.c ../rvd/rvd_ivs_raw.c \
++diff --git a/tests/main.c b/tests/main.c
++index 66f00fd..c6aa225 100644
++--- a/tests/main.c
+++++ b/tests/main.c
++@@ -19,6 +19,7 @@ extern SUITE(codec_suite);
++ extern SUITE(ring_suite);
++ extern SUITE(vui_suite);
++ extern SUITE(ring_size_suite);
+++extern SUITE(rwc_modes_suite);
++ extern SUITE(frame_result_suite);
++ extern SUITE(osd_pos_suite);
++ extern SUITE(osd_pool_suite);
++@@ -75,6 +76,7 @@ int main(int argc, char **argv)
++ 	RUN_SUITE(ring_suite);
++ 	RUN_SUITE(vui_suite);
++ 	RUN_SUITE(ring_size_suite);
+++	RUN_SUITE(rwc_modes_suite);
++ 	RUN_SUITE(frame_result_suite);
++ 	RUN_SUITE(osd_pos_suite);
++ 	RUN_SUITE(osd_pool_suite);
++diff --git a/tests/test_rwc_modes.c b/tests/test_rwc_modes.c
++new file mode 100644
++index 0000000..c9cbbd8
++--- /dev/null
+++++ b/tests/test_rwc_modes.c
++@@ -0,0 +1,238 @@
+++#include <stdio.h>
+++#include <stdlib.h>
+++#include <string.h>
+++#include <unistd.h>
+++#include <sys/stat.h>
+++
+++#include "greatest.h"
+++#include "rwc_modes.h"
+++
+++#define IV(fps) (10000000u / (fps))
+++
+++/* The defaults are the descriptor set g_webcam always advertised, which
+++ * rwc's old hand-kept table mirrored: MJPEG then H.264, 1080p and 360p,
+++ * 30/25/15 fps. A kernel without the parameters still sees exactly that. */
+++TEST defaults_are_the_old_fixed_table(void)
+++{
+++	rwc_modes_t m;
+++	ASSERT_EQ(0, rwc_modes_build(&m, NULL, NULL, NULL, NULL, RWC_DEFAULT_YUYV_MAX_RATE));
+++	ASSERT_EQ(2, m.nformats);
+++	ASSERT_EQ(RWC_KIND_MJPEG, m.formats[0].kind);
+++	ASSERT_EQ(RWC_KIND_H264, m.formats[1].kind);
+++	for (int f = 1; f <= 2; f++) {
+++		const rwc_frame_t *a = rwc_modes_frame(&m, f, 1);
+++		const rwc_frame_t *b = rwc_modes_frame(&m, f, 2);
+++		ASSERT(a && b);
+++		ASSERT_EQ(1920, a->width);
+++		ASSERT_EQ(1080, a->height);
+++		ASSERT_EQ(640, b->width);
+++		ASSERT_EQ(360, b->height);
+++		ASSERT_EQ(3, a->nintervals);
+++		ASSERT_EQ(333333u, a->intervals[0]);
+++		ASSERT_EQ(400000u, a->intervals[1]);
+++		ASSERT_EQ(666666u, a->intervals[2]);
+++	}
+++	ASSERT_EQ(NULL, rwc_modes_frame(&m, 3, 1));
+++	PASS();
+++}
+++
+++TEST an_empty_format_takes_no_index(void)
+++{
+++	rwc_modes_t m;
+++	ASSERT_EQ(0, rwc_modes_build(&m, "1280x720", "", "640x360", "30", 24000000));
+++	ASSERT_EQ(2, m.nformats);
+++	ASSERT_EQ(RWC_KIND_MJPEG, rwc_modes_format(&m, 1)->kind);
+++	/* YUYV is format 2 because H.264 advertised nothing */
+++	ASSERT_EQ(RWC_KIND_YUYV, rwc_modes_format(&m, 2)->kind);
+++	PASS();
+++}
+++
+++TEST yuyv_rates_over_the_cap_are_not_offered(void)
+++{
+++	rwc_modes_t m;
+++	/* 640x360x2 = 460800 B/frame: 30 fps = 13.8 MB/s fits 24 MB/s,
+++	 * 1280x720x2 = 1.84 MB/frame: only 10 fps (18.4 MB/s) fits. */
+++	ASSERT_EQ(0, rwc_modes_build(&m, "", "", "640x360,1280x720", "30,20,10", 24000000));
+++	ASSERT_EQ(1, m.nformats);
+++	const rwc_frame_t *small = rwc_modes_frame(&m, 1, 1);
+++	const rwc_frame_t *big = rwc_modes_frame(&m, 1, 2);
+++	ASSERT_EQ(3, small->nintervals);
+++	ASSERT_EQ(1, big->nintervals);
+++	ASSERT_EQ(IV(10), big->intervals[0]);
+++	PASS();
+++}
+++
+++TEST a_yuyv_frame_with_no_rate_left_takes_no_index(void)
+++{
+++	rwc_modes_t m;
+++	/* 1920x1080 YUYV at 10 fps is 41 MB/s: nothing fits, so 320x180
+++	 * becomes frame 1 (the kernel numbers it the same way). */
+++	ASSERT_EQ(0, rwc_modes_build(&m, "", "", "1920x1080,320x180", "30,10", 24000000));
+++	ASSERT_EQ(1, rwc_modes_format(&m, 1)->nframes);
+++	ASSERT_EQ(320, rwc_modes_frame(&m, 1, 1)->width);
+++	PASS();
+++}
+++
+++TEST rates_are_sorted_fastest_first_and_deduplicated(void)
+++{
+++	rwc_modes_t m;
+++	ASSERT_EQ(0, rwc_modes_build(&m, "640x360", "", "", "10,30,15,30,20", 0));
+++	const rwc_frame_t *fr = rwc_modes_frame(&m, 1, 1);
+++	ASSERT_EQ(4, fr->nintervals);
+++	ASSERT_EQ(IV(30), fr->intervals[0]);
+++	ASSERT_EQ(IV(20), fr->intervals[1]);
+++	ASSERT_EQ(IV(15), fr->intervals[2]);
+++	ASSERT_EQ(IV(10), fr->intervals[3]);
+++	PASS();
+++}
+++
+++TEST lists_the_gadget_would_refuse_are_refused(void)
+++{
+++	rwc_modes_t m;
+++	ASSERT_EQ(-1, rwc_modes_build(&m, "1920x", "", "", "30", 0));
+++	ASSERT_EQ(-1, rwc_modes_build(&m, "641x360", "", "", "30", 0));	/* odd */
+++	ASSERT_EQ(-1, rwc_modes_build(&m, "8x8", "", "", "30", 0));	/* tiny */
+++	ASSERT_EQ(-1, rwc_modes_build(&m, "640x360junk", "", "", "30", 0));
+++	ASSERT_EQ(-1, rwc_modes_build(&m, "640x360", "", "", "0", 0));
+++	ASSERT_EQ(-1, rwc_modes_build(&m, "640x360", "", "", "61", 0));
+++	ASSERT_EQ(-1, rwc_modes_build(&m, "640x360", "", "", "", 0));
+++	ASSERT_EQ(-1, rwc_modes_build(&m, "", "", "", "30", 0));	/* nothing at all */
+++	ASSERT_EQ(-1, rwc_modes_build(&m, "16x16,32x32,48x48,64x64,80x80,96x96,112x112,"
+++					  "128x128,144x144",
+++				      "", "", "30", 0)); /* 9 > 8 frames */
+++	PASS();
+++}
+++
+++TEST separators_and_a_trailing_newline_are_accepted(void)
+++{
+++	rwc_modes_t m;
+++	ASSERT_EQ(0, rwc_modes_build(&m, " 1920x1080, 640x360 ,", "", "", "30, 15\n", 0));
+++	ASSERT_EQ(2, rwc_modes_format(&m, 1)->nframes);
+++	ASSERT_EQ(2, rwc_modes_frame(&m, 1, 1)->nintervals);
+++	PASS();
+++}
+++
+++TEST negotiation_settles_on_something_advertised(void)
+++{
+++	rwc_modes_t m;
+++	rwc_choice_t c;
+++	ASSERT_EQ(0, rwc_modes_build(&m, "1920x1080,1280x720,640x360", "640x360", "",
+++				     "30,25,20,15,10", 0));
+++
+++	c = rwc_modes_negotiate(&m, 1, 2, IV(20));
+++	ASSERT_EQ(1, c.format);
+++	ASSERT_EQ(2, c.frame);
+++	ASSERT_EQ(IV(20), c.interval);
+++
+++	/* unknown format / frame fall back to the first */
+++	c = rwc_modes_negotiate(&m, 9, 1, IV(30));
+++	ASSERT_EQ(1, c.format);
+++	c = rwc_modes_negotiate(&m, 2, 5, IV(30));
+++	ASSERT_EQ(2, c.format);
+++	ASSERT_EQ(1, c.frame);
+++
+++	/* 0 = default = fastest; an off-list rate goes to the nearest */
+++	c = rwc_modes_negotiate(&m, 1, 1, 0);
+++	ASSERT_EQ(IV(30), c.interval);
+++	c = rwc_modes_negotiate(&m, 1, 1, IV(24));
+++	ASSERT_EQ(IV(25), c.interval);
+++	c = rwc_modes_negotiate(&m, 1, 1, IV(5));
+++	ASSERT_EQ(IV(10), c.interval);
+++	c = rwc_modes_negotiate(&m, 1, 1, IV(60));
+++	ASSERT_EQ(IV(30), c.interval);
+++	PASS();
+++}
+++
+++TEST min_and_max_stay_inside_the_asked_format(void)
+++{
+++	rwc_modes_t m;
+++	ASSERT_EQ(0, rwc_modes_build(&m, "640x360,1920x1080,320x180", "1920x1080", "",
+++				     "30,15", 0));
+++	rwc_choice_t lo = rwc_modes_min(&m, 1);
+++	rwc_choice_t hi = rwc_modes_max(&m, 1);
+++	ASSERT_EQ(1, lo.format);
+++	ASSERT_EQ(3, lo.frame); /* 320x180 */
+++	ASSERT_EQ(IV(15), lo.interval);
+++	ASSERT_EQ(1, hi.format); /* not the H.264 format, as the old code did */
+++	ASSERT_EQ(2, hi.frame);	 /* 1920x1080 */
+++	ASSERT_EQ(IV(30), hi.interval);
+++	PASS();
+++}
+++
+++TEST max_frame_size_matches_the_descriptor(void)
+++{
+++	rwc_modes_t m;
+++	ASSERT_EQ(0, rwc_modes_build(&m, "1280x720", "", "", "30", 0));
+++	rwc_choice_t c = rwc_modes_negotiate(&m, 1, 1, 0);
+++	ASSERT_EQ(1280u * 720u * 2u, rwc_modes_max_frame_size(&m, c));
+++	PASS();
+++}
+++
+++TEST sysfs_parameters_are_read_back(void)
+++{
+++	char dir[] = "/tmp/rwc-modes-XXXXXX";
+++	char path[128];
+++	FILE *fp;
+++	rwc_modes_t m;
+++
+++	ASSERT(mkdtemp(dir));
+++	snprintf(path, sizeof(path), "%s/mjpeg", dir);
+++	fp = fopen(path, "w");
+++	fputs("1280x720,320x180\n", fp);
+++	fclose(fp);
+++	snprintf(path, sizeof(path), "%s/h264", dir);
+++	fp = fopen(path, "w");
+++	fputs("(null)\n", fp); /* charp set to nothing */
+++	fclose(fp);
+++	snprintf(path, sizeof(path), "%s/fps", dir);
+++	fp = fopen(path, "w");
+++	fputs("20,10\n", fp);
+++	fclose(fp);
+++	/* no yuyv / yuyv_max_rate files: defaults */
+++
+++	ASSERT_EQ(0, rwc_modes_load_sysfs(&m, dir));
+++	ASSERT_EQ(1, m.nformats);
+++	ASSERT_EQ(2, rwc_modes_format(&m, 1)->nframes);
+++	ASSERT_EQ(IV(20), rwc_modes_frame(&m, 1, 1)->intervals[0]);
+++
+++	snprintf(path, sizeof(path), "rm -rf %s", dir);
+++	ASSERT_EQ(0, system(path));
+++	PASS();
+++}
+++
+++TEST an_old_module_without_parameters_means_the_defaults(void)
+++{
+++	rwc_modes_t m;
+++	ASSERT_EQ(0, rwc_modes_load_sysfs(&m, "/nonexistent/g_webcam/parameters"));
+++	ASSERT_EQ(2, m.nformats);
+++	ASSERT_EQ(1920, rwc_modes_frame(&m, 1, 1)->width);
+++	PASS();
+++}
+++
+++TEST describe_lists_every_mode(void)
+++{
+++	rwc_modes_t m;
+++	char buf[512];
+++	ASSERT_EQ(0, rwc_modes_build(&m, "640x360", "", "320x180", "30,15", 24000000));
+++	rwc_modes_describe(&m, buf, sizeof(buf));
+++	ASSERT(strstr(buf, "format 1 mjpeg frame 1 640x360 30,15\n"));
+++	ASSERT(strstr(buf, "format 2 yuyv frame 1 320x180 30,15\n"));
+++	PASS();
+++}
+++
+++SUITE(rwc_modes_suite)
+++{
+++	RUN_TEST(defaults_are_the_old_fixed_table);
+++	RUN_TEST(an_empty_format_takes_no_index);
+++	RUN_TEST(yuyv_rates_over_the_cap_are_not_offered);
+++	RUN_TEST(a_yuyv_frame_with_no_rate_left_takes_no_index);
+++	RUN_TEST(rates_are_sorted_fastest_first_and_deduplicated);
+++	RUN_TEST(lists_the_gadget_would_refuse_are_refused);
+++	RUN_TEST(separators_and_a_trailing_newline_are_accepted);
+++	RUN_TEST(negotiation_settles_on_something_advertised);
+++	RUN_TEST(min_and_max_stay_inside_the_asked_format);
+++	RUN_TEST(max_frame_size_matches_the_descriptor);
+++	RUN_TEST(sysfs_parameters_are_read_back);
+++	RUN_TEST(an_old_module_without_parameters_means_the_defaults);
+++	RUN_TEST(describe_lists_every_mode);
+++}
++-- 
++2.54.0.windows.1
++
+-- 
+2.54.0.windows.1
+

@@ -1,0 +1,38 @@
+# Status — 2026-12-04
+
+Legend: **compiled** = cross-built for the T31 · **unit** = host unit tests · **sim** = Thingino's
+QEMU fork with an emulated USB host · **HW** = physical Wyze Cam v3 (nothing yet).
+
+## Delivered
+
+Thingino branch `feature/wyze-v3-uvc-hyperion` (on top of upstream `00414a1`). The series is in
+`patches/thingino-firmware/`.
+
+| Change | Where | Verified |
+|---|---|---|
+| Wyze v3 UVC configs for T31X/ATBM6031, T31AL/ATBM6031, T31X/RTL8189FTV (`GROUP=exp`); RT5370 excluded | `configs/cameras-exp/*_uvc` | compiled (T31X/ATBM6031 only) |
+| `g_webcam` streaming descriptors built from module params (`mjpeg= h264= yuyv= fps= yuyv_max_rate= uac=`); ep0 size budget; `uvc_bind_config` error fix | kernel patch `t31/0100` | compiled, sim |
+| `S31raptor`: webcam on IP-camera builds, gadget kept across stack restarts, `webcam-start/stop/reload`, watchdog, USB-netdev refusal, opt-in serial console behind login | Raptor patch `0002` | 46/46 script tests, sim |
+| `rwc`: modes read back from the gadget, ring matched by size, `--gadget-params`, no filler frames, newest-frame + pacing, host-gone / stalled-ring recovery, session resume, diagnostics counters, audio off by default | Raptor patch `0003` | 569/569 unit tests (13 new), host build `-Wall -Wextra -Wshadow` clean, sim |
+| QEMU profile `qemu_t31x_ipcam_uvc` | `configs/cameras-testing` | sim: **21/21**, MJPEG and H.264 frames byte-identical to the encoder |
+
+Image: `images/thingino-wyze_cam3_t31x_gc2053_atbm6031_uvc.bin` (16 MB, sha256 verified). Kernel
+1335 KB (+14 KB vs stock), rootfs 5512 KB (+120 KB); 8.7 MB data partition left.
+
+## Found and fixed along the way
+
+- 64-bit division in the kernel module (`__udivdi3`). Caught by the cross build, not by review.
+- The upstream webcam init script spawned a passwordless root shell on the USB serial gadget.
+- Upstream `rwc` queued 1-byte filler payloads (broken JPEGs on the host), ignored the
+  negotiated frame rate, and read frames in sequence, so latency could build up.
+- Debian 13 needs `python3-setuptools` + `python3-dev` for Thingino's U-Boot build (not in its
+  dependency list).
+
+## Not done yet (by design: Phase 2 hardware gate first)
+
+- Phase 2 on hardware (`03-phase2-hardware-test.md`): enumeration on the real board, sustained
+  fps, Wi-Fi coexistence, power draw, crop alignment limits.
+- Phases 3–11: RVD ISP controls (CCM, gamma, manual exposure), crop/perspective, Web UI page,
+  calibration wizard, benchmarks.
+- Not run: the upstream `qemu_t31x_webcam` (webcam device type) profile against the new `rwc`.
+  This matters for upstreaming, not for this camera.
