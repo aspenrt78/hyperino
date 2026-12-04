@@ -1,0 +1,97 @@
+From 35d7b6e6e6c9757b82819bfee28318273f19d99a Mon Sep 17 00:00:00 2001
+From: Chris <noreply@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 13:49:14 -0600
+Subject: [PATCH 2/5] qemu: T31X IP camera with the USB webcam enabled
+
+Same emulated hardware and checks as qemu_t31x_webcam, but an IP camera
+build with rwc added, so the webcam suite exercises the IP camera init
+script's webcam path (0002) instead of the webcam device type's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../qemu_t31x_ipcam_uvc/expected-checks.txt   | 21 +++++++++++++++++++
+ .../qemu_t31x_ipcam_uvc/qemu-test.json        |  7 +++++++
+ .../qemu_t31x_ipcam_uvc_defconfig             | 17 +++++++++++++++
+ .../qemu_t31x_ipcam_uvc/raptor.config         |  4 ++++
+ 4 files changed, 49 insertions(+)
+ create mode 100644 configs/cameras-testing/qemu_t31x_ipcam_uvc/expected-checks.txt
+ create mode 100644 configs/cameras-testing/qemu_t31x_ipcam_uvc/qemu-test.json
+ create mode 100644 configs/cameras-testing/qemu_t31x_ipcam_uvc/qemu_t31x_ipcam_uvc_defconfig
+ create mode 100644 configs/cameras-testing/qemu_t31x_ipcam_uvc/raptor.config
+
+diff --git a/configs/cameras-testing/qemu_t31x_ipcam_uvc/expected-checks.txt b/configs/cameras-testing/qemu_t31x_ipcam_uvc/expected-checks.txt
+new file mode 100644
+index 0000000..b8f7a3f
+--- /dev/null
++++ b/configs/cameras-testing/qemu_t31x_ipcam_uvc/expected-checks.txt
+@@ -0,0 +1,21 @@
++boot
++kernel_booted
++init_complete
++processes_running
++dropbear_running
++syslogd_running
++dmesg_no_oops
++dmesg_modules_clean
++syslog_no_segfault
++memory_floor
++usb_g_webcam_loaded
++rwc_running
++uvc_host_streamed
++uvc_mjpeg_saved
++uvc_mjpeg_decodes
++uvc_mjpeg_frames
++uvc_h264_saved
++uvc_h264_decodes
++uvc_h264_frames
++uvc_mjpeg_matches_tap
++uvc_h264_matches_tap
+diff --git a/configs/cameras-testing/qemu_t31x_ipcam_uvc/qemu-test.json b/configs/cameras-testing/qemu_t31x_ipcam_uvc/qemu-test.json
+new file mode 100644
+index 0000000..33cf3d0
+--- /dev/null
++++ b/configs/cameras-testing/qemu_t31x_ipcam_uvc/qemu-test.json
+@@ -0,0 +1,7 @@
++{
++  "soc": "t31x",
++  "caps": [
++    "usb_webcam"
++  ],
++  "net": "slip"
++}
+diff --git a/configs/cameras-testing/qemu_t31x_ipcam_uvc/qemu_t31x_ipcam_uvc_defconfig b/configs/cameras-testing/qemu_t31x_ipcam_uvc/qemu_t31x_ipcam_uvc_defconfig
+new file mode 100644
+index 0000000..bfb4a17
+--- /dev/null
++++ b/configs/cameras-testing/qemu_t31x_ipcam_uvc/qemu_t31x_ipcam_uvc_defconfig
+@@ -0,0 +1,17 @@
++# NAME: QEMU T31X (IP camera + USB webcam toggle, UVC gadget)
++# FRAG: soc-xburst1 core
++BR2_INGENIC_SOC_MODEL="t31x"
++BR2_SENSOR_1_NAME="gc2053"
++BR2_ISP_CLK_200MHZ=y
++BR2_THINGINO_AUDIO=y
++BR2_THINGINO_RMEM_MB=64
++BR2_PACKAGE_THINGINO_KOPT_UART=y
++BR2_PACKAGE_THINGINO_KOPT_UART_UART0=y
++BR2_PACKAGE_THINGINO_KOPT_SLIP=y
++BR2_PACKAGE_THINGINO_KOPT_DWC2=y
++BR2_PACKAGE_THINGINO_KOPT_DWC2_DUAL_ROLE=y
++BR2_PACKAGE_WIFI=y
++BR2_PACKAGE_WIFI_HWSIM=y
++BR2_PACKAGE_HOST_QEMU_INGENIC=y
++FLASH_SIZE_MB=16
++BR2_PACKAGE_THINGINO_RAPTOR_RWC=y
+diff --git a/configs/cameras-testing/qemu_t31x_ipcam_uvc/raptor.config b/configs/cameras-testing/qemu_t31x_ipcam_uvc/raptor.config
+new file mode 100644
+index 0000000..06cd01d
+--- /dev/null
++++ b/configs/cameras-testing/qemu_t31x_ipcam_uvc/raptor.config
+@@ -0,0 +1,4 @@
++RAPTOR_SENSOR_LOW_LATENCY_TRUE=y
++RAPTOR_JPEG_FPS="25"
++RAPTOR_JPEG_IDLE_FALSE=y
++RAPTOR_WEBCAM_ENABLED_TRUE=y
+-- 
+2.54.0.windows.1
+
