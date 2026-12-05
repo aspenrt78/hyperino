@@ -90,8 +90,12 @@ side wall. It is mapped as one loop around the picture: front-left = top edge ce
 left wall = left edge top to bottom, back wall = bottom edge, right wall = right edge bottom to
 top, front-right = top edge right to centre. Each edge region is 12 % deep. The previous layout (a
 left half / right half split) is in `backups/hyperion/leds-before-20261205.json`, with the script
-`hyp_prod_layout.py`. Until the camera hangs in place and Hyperion crops to the TV (Phase 4),
-the edges are the edges of the whole camera frame, not of the screen.
+`hyp_prod_layout.py`. Camera mounted on the ceiling 2026-12-05: picture rotated 180° in the camera
+(`[image] hflip = 1`, `vflip = 1`, saved). Hyperion crops to the TV with a rectangle inside the
+screen (640×360 capture: left 58, right 73, top 100, bottom 40). Without the crop the LEDs
+sampled the walls they light and locked onto green. The wide lens bows the screen edges, so the
+rectangle trims some of each edge. Barrel/perspective correction is Phase 4. The camera OSD
+(time, "Camera", uptime, logo) falls outside the crop.
 
 Host plumbing (on the Proxmox host):
 - `/etc/udev/rules.d/99-wyzecam.rules`: matches 1d6b:0102 "Raptor Webcam" index 0, creates
