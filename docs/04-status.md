@@ -274,3 +274,29 @@ chroma that is left dominates and greys turn blue; saturation 150 adds to it. Sk
 31/62/107; at 118/128: 13/41/82. 120/135 is the compromise between haze removal on bright,
 colourful content and natural colour on dark, muted content. The real fixes are drying the lens
 and a tone curve (Phase 3), not a luma offset.
+
+## Tone and white balance on a bars + grey-wedge chart (HW, 2026-12-05)
+
+The chart has colour bars over a 12-step grey wedge (straightened view, 640×360). At
+120/135/2.8 ms the wedge showed **crushed shadows** (steps 0–2 all black), **dim whites** (top
+step about 113) and a **magenta cast** on greys (G low). Colours rendered far hotter than white
+(magenta B 255, green 224 while white about 85).
+- Exposure alone barely helped: 2.8 → 4.5 ms raised the top step only 113 → 130, with the top
+  three steps flattening.
+- **`drc_strength` is the tone curve:** 0 → wedge 12…120, 128 → 16…123, 255 → 42…191 (lifts
+  mid-tones and whites, and black too).
+- Balanced against the luma offset: drc 240 + brightness 116 → wedge 18…165, every step
+  distinct.
+- White balance re-converged on wedge steps 7–10: **wb_r 459, wb_b 348** → greys 148/148/148.
+  The 541/401 from the colour-bar "white" (a region under YouTube's pause overlay) was wrong.
+- Saved: `ae_it = 130` (3.6 ms), `brightness = 116`, `saturation = 128`, `drc_strength = 240`,
+  `wb_r = 459`, `wb_b = 348`. Bars then: white 140/144/140, yellow 182/202/0, cyan 76/255/252,
+  green 84/255/0, magenta 235/38/255, red 239/7/0, blue 54/28/252. The darkest wedge steps
+  lean warm (black about 37/17/1). Verified across `rvd restart`.
+
+**Hyperion input dropout:** at 07:02:47, during rapid ISP changes, Hyperion marked V4L
+inactive with no "Signal lost", switched the LEDs off and stopped reading (rwc: "host stopped
+reading"). It does not restart the grabber by itself. Toggling the V4L component recovered it.
+Forcing a dark picture for 18 s did not reproduce it. Candidate mitigation: a watchdog that
+toggles V4L when the component is enabled but rwc is not streaming. Note that the grabber
+keeps reading through a normal "Signal lost".
