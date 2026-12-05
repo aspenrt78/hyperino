@@ -84,6 +84,15 @@ Hyperion 2.2.1 captures the camera: MJPEG 640×360 @ 30, `multicolor_mean` mappi
 unchanged. Backup of the previous config is `/root/.hyperion/db/before-wyzecam.db` in CT 159.
 A test instance in LXC 160 measured 2.7 % of one core and 25 LED updates/s (smoothing rate).
 
+LED layout (set 2026-12-05): ceiling cove, 88 LEDs. Counts from the user: 6 front wall left of
+the TV, 17 back wall, 7 front wall right of the TV; the 58 left over are assumed to be 29 per
+side wall. It is mapped as one loop around the picture: front-left = top edge centre to left,
+left wall = left edge top to bottom, back wall = bottom edge, right wall = right edge bottom to
+top, front-right = top edge right to centre. Each edge region is 12 % deep. The previous layout (a
+left half / right half split) is in `backups/hyperion/leds-before-20261205.json`, with the script
+`hyp_prod_layout.py`. Until the camera hangs in place and Hyperion crops to the TV (Phase 4),
+the edges are the edges of the whole camera frame, not of the screen.
+
 Host plumbing (on the Proxmox host):
 - `/etc/udev/rules.d/99-wyzecam.rules`: matches 1d6b:0102 "Raptor Webcam" index 0, creates
   `/dev/wyzecam` with mode 0666, and runs `/usr/local/sbin/wyzecam-hotplug`.
