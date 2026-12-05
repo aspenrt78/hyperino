@@ -266,3 +266,11 @@ to **`ae_it = 100` (2.8 ms)**, between 3.1 ms (slightly pale highlights) and 2.5
 The darker feed is mostly the ISP brightness offset (128 → 105, which removes the haze but
 lowers mid-tones too), not exposure. The proper tool is an ISP gamma/tone curve that lifts
 mid-tones and leaves black and highlights alone (Phase 3 gamma control, not built yet).
+
+**Brightness/saturation backed off to 120/135 (saved).** On a dark storm frame (user: "green
+pasture with a storm rolling in", paused), 105/150 turned the sky deep navy with no red at all
+(sky mean RGB 1/21/84). ISP brightness shifts luma only, so on dark, nearly neutral scenes the
+chroma that is left dominates and greys turn blue; saturation 150 adds to it. Sky at 128/128:
+31/62/107; at 118/128: 13/41/82. 120/135 is the compromise between haze removal on bright,
+colourful content and natural colour on dark, muted content. The real fixes are drying the lens
+and a tone curve (Phase 3), not a luma offset.
