@@ -45,9 +45,23 @@ Backups: `backups/wyzev3-stock-flash-WYZE_BACKUP_dfoaPM/` (stock, per-camera) an
 works; recovery from capture stop, stack restart, rwc kill and webcam off/on. Full results in
 `03-phase2-hardware-test.md` §6.
 
-**Open bugs found on hardware:** (A) stale bytes from the previous session at the start of
-each session; (B) occasional 2-byte UVC header after EOI in 1080p MJPEG. The server's port behind
-its ASMedia hub (3-9.3) never enumerates the camera; port 3-4 works.
+**Bugs found on hardware, fixed and re-verified (thingino `64a30b5`, 2026-12-05):** (A) stale
+bytes from the previous session at session start, caused by bulk hosts reading the instant
+COMMIT completes, before rwc tears the old stream down. Fixed in rwc, which now stops on a new
+PROBE (Raptor patch 0004). (B) a 2-byte UVC header after the JPEG EOI when a frame ended on a
+packet boundary. Fixed by a ZLP at the end of bulk frames (kernel patch t31/0101). H.264 sessions
+now start on SPS/PPS/IDR. Re-run: 20 modes plus 5 back-to-back repeats, all PASS (0 lead bytes,
+0 bytes after EOI, 0 undecodable frames, exact frame counts).
+
+**Open (important): warm reboot while a USB host is attached lands in the boot-ROM USB boot
+mode** (`a108:c309`, "Ingenic USB Boot Device") instead of booting from flash. The flash was
+intact (read back with `thingino-dfu` and compared: boot/kernel/rootfs identical to the image).
+A cold replug booted normally. Theory: the host still holds the gadget's link, so it enumerates
+the boot ROM within its USB-boot window. Candidate fix: soft-disconnect the gadget and wait ~2 s
+before any reboot. Recovery if it happens: unplug and replug; or `thingino-dfu` on the Proxmox
+host (`/root/thingino-dfu/`) to read or write the flash over USB.
+
+The server's port behind its ASMedia hub (3-9.3) never enumerates the camera; port 3-4 works.
 
 ## Not done yet
 
