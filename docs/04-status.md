@@ -151,6 +151,20 @@ Measured on the camera:
 - WB is the scene median, not a white reference. Calibrate against a white/grey test pattern
   in Phase 7.
 
+**RGB bar test pattern (HW, same night, room lights off):** at `ae_it = 200` (5.6 ms) the
+full-screen green bar blew out to white (255,249,255) and the fogged lens spread the glare.
+Sweep on the static bars (it → red / green / blue bar mean RGB): 140 → (200,11,0) /
+(48,255,0) / (42,56,255); 100 → (185,8,0) / (46,255,0) / (41,48,255); 50 → (154,1,0) /
+(42,247,0) / (33,36,245). Set **`ae_it = 110` (3.1 ms)**, below where green blows out and
+with margin for full white. The LEDs then matched the bars: left wall red, top green, right blue.
+The lens has internal condensation (fog that does not wipe off). It hurts mostly when the
+room's own white lights are on. Drying is pending.
+
+**Hyperion signal detection on (2026-12-05):** V4L `signalDetection` with R/G/B thresholds 25 %,
+region 0.1–0.9 × 0.1–0.9, `noSignalCounterThreshold` 200 (about 7 s). It should drop the camera
+input, and with it the LEDs, when the TV is off. TV off with the white room lights at 100 % read
+mean RGB 65/40/20 at 5.6 ms, which is lower at 3.1 ms. Not yet verified with the TV off.
+
 **Warm-reboot hazard: the USB-drop theory is probably wrong.** On this flash the first boot was
 fine, but the config-restore `reboot` (S37cfg-autorestore, which runs rcK and so K10) landed in
 boot-ROM USB mode again. `thingino-dfu -b --reboot` (bootstrap U-Boot over USB, then reset) then
