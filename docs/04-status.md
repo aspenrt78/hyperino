@@ -165,7 +165,7 @@ room's own white lights are on. Drying is pending.
 **Hyperion signal detection on (2026-12-05):** V4L `signalDetection` with R/G/B thresholds 25 %,
 region 0.1–0.9 × 0.1–0.9, `noSignalCounterThreshold` 200 (about 7 s). It should drop the camera
 input, and with it the LEDs, when the TV is off. TV off with the white room lights at 100 % read
-mean RGB 65/40/20 at 5.6 ms, which is lower at 3.1 ms. Verified with the TV off and the room lights off: screen mean 1/1/1 (max 4), "Signal lost" at 05:17:34, V4L inactive. Not yet tested with the TV off and the white room lights on.
+mean RGB 65/40/20 at 5.6 ms, which is lower at 3.1 ms. Verified with the TV off and the room lights off: screen mean 1/1/1 (max 4), "Signal lost" at 05:17:34, V4L inactive. TV off with the white cove lights on: reflection read mean 50/25/8, max 94/77/59, which counted as signal at 25 %. Thresholds raised to R 45 / G 40 / B 35 %, after which V4L went inactive. Trade-off: very dark scenes (nothing above those levels for about 7 s) also switch the LEDs off.
 
 **Warm-reboot hazard: the USB-drop theory is probably wrong.** On this flash the first boot was
 fine, but the config-restore `reboot` (S37cfg-autorestore, which runs rcK and so K10) landed in
