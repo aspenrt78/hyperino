@@ -333,3 +333,15 @@ the top of the picture. LEDs 0–34 (front-left 6 + left wall 29) take the left 
 LEDs 35–51 (back wall 17) the bottom edge left→right, and LEDs 52–87 (right wall
 29 + front-right 7) the right edge bottom→top. Depth 12 %. Previous layout in
 `backups/hyperion/leds-before-3edge.json`.
+
+**LEDs dead overnight: rwc ended the session on a host stall (found 2026-12-05 13:36).** At
+11:47:53 the camera's UVC requests were cancelled (`VS request completed with status -131`)
+and rwc logged `session ended: host stopped reading`: no buffer had come back from the host
+for 2 s. The Proxmox host logged no USB error (load average about 7). rwc's host timeout
+dropped the commit, and a bulk host that only paused never commits again, so Hyperion kept
+`/dev/video0` open and waited forever (V4L priority inactive, no "Signal lost"). Recovered
+at 13:37 with `wyzecam-hyperion-kick` (new COMMIT, streaming at once).
+Fix (raptor `a8a546d`, thingino patch 0008, `dc4cc12`): on a host timeout rwc keeps the commit,
+stops the stream, and the 2 s refresh restarts it until the host takes buffers again ("host
+reading again"); logged once per stall. A new PROBE, STREAMOFF or disconnect still ends the
+session. Compiled; the stall itself cannot be reproduced on demand.
