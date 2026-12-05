@@ -34,10 +34,25 @@ partition left.
 - Debian 13 needs `python3-setuptools` + `python3-dev` for Thingino's U-Boot build (not in its
   dependency list).
 
-## Not done yet (by design: Phase 2 hardware gate first)
+## Hardware (2026-12-04)
 
-- Phase 2 on hardware (`03-phase2-hardware-test.md`): enumeration on the real board, sustained
-  fps, Wi-Fi coexistence, power draw, crop alignment limits.
+The camera went stock Wyze → upstream Thingino (`firmware-2026-11-05`, via the
+wltechblog installer run backup-only first) → this UVC build (`sysupgrade -B`, settings kept).
+Backups: `backups/wyzev3-stock-flash-WYZE_BACKUP_dfoaPM/` (stock, per-camera) and
+`backups/thingino-upstream-20261204/` (upstream Thingino), each also on the build box and SD card.
+
+**HW-verified:** all 20 advertised modes stream on Linux at exactly the requested rate; Windows 11
+works; recovery from capture stop, stack restart, rwc kill and webcam off/on. Full results in
+`03-phase2-hardware-test.md` §6.
+
+**Open bugs found on hardware:** (A) stale bytes from the previous session at the start of
+each session; (B) occasional 2-byte UVC header after EOI in 1080p MJPEG. The server's port behind
+its ASMedia hub (3-9.3) never enumerates the camera; port 3-4 works.
+
+## Not done yet
+
+- Phase 2 leftovers: physical replug on Linux, 10-minute load test with RTSP, host suspend,
+  fixes for bugs A and B, option to drop the ACM/NCM functions, `usb-role` mode names.
 - Phases 3–11: RVD ISP controls (CCM, gamma, manual exposure), crop/perspective, Web UI page,
   calibration wizard, benchmarks.
 - Not run: the upstream `qemu_t31x_webcam` (webcam device type) profile against the new `rwc`.

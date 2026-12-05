@@ -84,20 +84,28 @@ During a 1080p30 MJPEG capture, also play the RTSP main stream on another machin
 On the camera, record `top -b -n1 | head -15`, `free`, and `raptorctl rwc status` at the start and
 at the end.
 
-## 6. Results (fill in)
+## 6. Results — 2026-12-04, physical Wyze Cam v3
+
+Host: Proxmox server, kernel 6.8.12, capture inside LXC 160 through `/dev/wyzecam` (udev rule
+`/etc/udev/rules.d/99-wyzecam.rules` on the host + `pct set 160 --dev1 /dev/wyzecam,gid=44,mode=0660`).
 
 | Item | Result |
 |---|---|
-| Board (`soc -m`, Wi-Fi module) | |
-| Image / commit | |
-| Webcam off: no regressions | |
-| Enumerates on Linux | |
-| Formats listed = advertised | |
-| 1920×1080 MJPEG: fps @ 30 / 25 / 20 / 15 / 10 | |
-| 640×360 MJPEG: fps @ 30 / 25 / 20 / 15 / 10 | |
-| H.264 1080p / 360p stream | |
-| Decode errors | |
-| Wi-Fi + Web UI during capture | |
-| Recovery table (§4) | |
-| CPU / free RAM during capture + RTSP | |
-| Windows enumeration (optional) | |
+| Board (`soc -m`, Wi-Fi module) | t31x, RTL8189FTV (SDIO vendor 0x024c), GC2053 |
+| Image / commit | `wyze_cam3_t31x_gc2053_rtl8189ftv_uvc`, thingino `841572b`, raptor `eea0972` + patches 0002/0003 |
+| Webcam off: no regressions | ✓ `g_webcam` not loaded, `rwc` stopped; RTSP ch0 1080p30 + ch1 360p30 decode clean; Web UI 200; 55 MB free |
+| Enumerates on Linux | ✓ on port 3-4 (Intel xHCI root port). ✗ on 3-9.3 (behind the board's ASMedia hub): `error -71` at SET_ADDRESS every attempt |
+| Formats listed = advertised | ✓ exact: MJPG + H264 × 1920x1080, 640x360 × 30/25/20/15/10 |
+| 1920×1080 MJPEG: fps @ 30 / 25 / 20 / 15 / 10 | 30.000 / 25.000 / 20.000 / 15.000 / 10.000 |
+| 640×360 MJPEG: fps @ 30 / 25 / 20 / 15 / 10 | 30.000 / 25.000 / 20.000 / 15.000 / 10.000 |
+| H.264 1080p / 360p stream | all 10 modes at the exact requested rate; 0 decode errors from the first SPS on |
+| Decode errors | **Bug A:** every session starts with stale bytes from the previous session (partial frame / pre-SPS NALs), so frame 0 is corrupt. **Bug B:** ~1 in 150 MJPEG 1080p frames carries 2 trailing bytes (`02 80/81`, a UVC payload header) after EOI; decoders ignore them |
+| Wi-Fi + Web UI during capture | ✓ (Windows run) |
+| Recovery table (§4) | ✓ stop/restart capture, ✓ `S31raptor restart` (no host disconnect, 1199/1200 frames), ✓ `killall rwc` (watchdog + session resume, 899/900), ✓ `webcam-stop`/`webcam-start`. Not yet: physical replug on Linux, host suspend |
+| CPU / free RAM during capture + RTSP | 1080p30 MJPEG to Windows: ~60 % idle, rvd ~24 %; 10-minute load test not run yet |
+| Windows enumeration (optional) | ✓ Windows 11 "UVC Camera", 1080p30, 29.95 fps delivered, 0 bad frames / USB errors. Windows only exposes the frame server's 1080p30 to DirectShow apps |
+
+Other observations: the gadget also exposes CDC-ACM (`ttyACM0`) and CDC-NCM (`usb0`, IPv6
+link-local, all camera services reachable over it with normal auth); `usb-role` prints "unknown
+mode" (GOTGCTL reads `0x0030000C` idle / `0x0011008C` in device mode) because it only knows two
+exact values.

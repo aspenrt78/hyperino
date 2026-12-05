@@ -2,3 +2,4 @@ upstream/
 *.o
 *.tmp
 images/
+backups/
