@@ -109,10 +109,25 @@ Host plumbing (on the Proxmox host):
   Hyperion does not reopen a V4L2 device that went away. Verified: capture resumes on its own.
 - Original CT 159 config: `/root/159.conf.before-wyzecam`.
 
+**10-minute load test (HW, 2026-12-05, `2544290`):** UVC MJPEG 640×360@30 into production
+Hyperion while an RTSP client pulled ch0 (H.264 1080p30, TCP) for 600 s. 20 samples, one every
+30 s: rwc delivered 28.9–31.0 fps (instantaneous), with 0 drop_stale/drop_rate/drop_busy, 0 bad
+frames, 0 USB errors, 0 host timeouts, 0 source stalls. Camera CPU about 72–78 % in total (rvd
+about 21 %, rwc 2–3 %), load average 3.1–4.1. ffmpeg exited 0. A separate 10 s probe counted
+301 frames at 1920×1080. RTSP (rsd) shows about 0 % CPU because it forwards the encoded
+stream without re-encoding.
+
+**Day/night must stay off for Hyperion.** In the dark room the AE luma sits around 31, against
+ric's night trigger of 20. An exposure sweep (ae_comp 100) tipped it into NIGHT mode (IR-cut out,
+850 nm LEDs on, greyscale picture), and a dark film scene could do the same. Set `[ircut] mode =
+day` (saved). Auto-exposure is also wrong for this use: it brightens dark scenes, so the LEDs do
+not dim with the picture. Fixed, calibrated exposure is the main Phase 3 item. The sweep's
+numbers were dominated by the TV content changing and are not usable.
+
 ## Not done yet
 
-- Phase 2 leftovers: physical replug on Linux, 10-minute load test with RTSP, host suspend,
-  fixes for bugs A and B, option to drop the ACM/NCM functions, `usb-role` mode names.
+- Phase 2 leftovers: physical replug on Linux, host suspend, option to drop the ACM/NCM
+  functions, `usb-role` mode names, verifying the warm-reboot fix.
 - Phases 3–11: RVD ISP controls (CCM, gamma, manual exposure), crop/perspective, Web UI page,
   calibration wizard, benchmarks.
 - Not run: the upstream `qemu_t31x_webcam` (webcam device type) profile against the new `rwc`.
