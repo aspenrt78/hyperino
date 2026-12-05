@@ -258,3 +258,6 @@ clipping. Drying the lens should lower the black floor further; re-tune after th
 fluid-sim video. An interleaved A/B over 70 s of playing video (bright-area min/max ratio, where
 lower = more saturated): 3.1 ms 0.10, 2.2 ms 0.07; no blown whites at either. Part of the
 paleness is the video's own white-hot cores.
+At 2.5 ms the user confirmed the white wash is gone but the LEDs are too dim, so Hyperion
+`brightnessGain` went 1.0 → 1.5 (previous colour block in
+`backups/hyperion/color-before-gain.json`). Camera exposure stays at 2.5 ms.
