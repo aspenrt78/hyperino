@@ -316,3 +316,14 @@ correct colours and sent nothing, so WLED showed orange. Enabling LEDDEVICE fixe
 `/usr/local/sbin/wyzecam-hyperion-kick` on the host now also switches LEDDEVICE on after the V4L
 restart (backup `/root/wyzecam-hyperion-kick.bak`). The tone and gamma feedback in this window
 was judged from the web preview, not the room.
+
+**TV off → room orange.** The Hyperion WLED device had `restoreOriginalState: true`: when the
+last source goes (TV off → signal lost), Hyperion hands WLED back its pre-streaming state, which
+is on and orange (255/160/0). Set `restoreOriginalState: false`, `stayOnAfterStreaming: false`
+(previous device block in `backups/hyperion/device-before-restore-change.json`). The room then
+read 0/0/0 at the ceiling corners with the TV off.
+
+**Reflection test (TV off):** the screen read 0/0/0 in the straightened view with the LEDs off,
+full blue or full white, so LED light does not feed back through the screen at current camera
+settings. A black screen on a TV that was on also read about 1/0/1. Blue in near-black
+content was attributed to faint tints boosted by gamma 1.6; Hyperion gamma set to **1.8**.
