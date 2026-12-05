@@ -327,3 +327,9 @@ read 0/0/0 at the ceiling corners with the TV off.
 full blue or full white, so LED light does not feed back through the screen at current camera
 settings. A black screen on a TV that was on also read about 1/0/1. Blue in near-black
 content was attributed to faint tints boosted by gamma 1.6; Hyperion gamma set to **1.8**.
+
+**LED layout changed to three edges (user request, 2026-12-05):** the cove strip no longer uses
+the top of the picture. LEDs 0–34 (front-left 6 + left wall 29) take the left edge top→bottom,
+LEDs 35–51 (back wall 17) the bottom edge left→right, and LEDs 52–87 (right wall
+29 + front-right 7) the right edge bottom→top. Depth 12 %. Previous layout in
+`backups/hyperion/leds-before-3edge.json`.
