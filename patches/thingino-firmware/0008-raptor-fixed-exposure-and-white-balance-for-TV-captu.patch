@@ -1,0 +1,457 @@
+From 2eef59def00641c99343e90309b5e12e6845f1b9 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 04:00:02 -0600
+Subject: [PATCH 8/8] raptor: fixed exposure and white balance for TV capture
+
+raptor-hal 0001 adds manual AE on T31 (integration time, gains, freeze
+via Get/SetAeAttr). Raptor 0006 adds rvd get-ae-manual / set-ae-manual
+and [image] ae_* / wb_mode keys that fix exposure and white balance from
+startup.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+---
+ .../0001-isp-manual-ae-on-t31.patch           | 169 ++++++++++++
+ ...rvd-fixed-exposure-and-white-balance.patch | 254 ++++++++++++++++++
+ 2 files changed, 423 insertions(+)
+ create mode 100644 package/thingino-raptor-hal/0001-isp-manual-ae-on-t31.patch
+ create mode 100644 package/thingino-raptor/0006-rvd-fixed-exposure-and-white-balance.patch
+
+diff --git a/package/thingino-raptor-hal/0001-isp-manual-ae-on-t31.patch b/package/thingino-raptor-hal/0001-isp-manual-ae-on-t31.patch
+new file mode 100644
+index 0000000..27033a7
+--- /dev/null
++++ b/package/thingino-raptor-hal/0001-isp-manual-ae-on-t31.patch
+@@ -0,0 +1,169 @@
++From fcb2db32cadc8b79a9e6e36cd828b1f87a74406f Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 5 Dec 2026 03:59:52 -0600
++Subject: [PATCH] isp: manual AE (integration time, gains, freeze) on T31
++
++isp_get_ae_manual / isp_set_ae_manual read and write the linear-mode
++fields of T31's IMPISPAEAttr through Get/SetAeAttr: freeze, and each of
++integration time, sensor analog gain, sensor digital gain and ISP digital
++gain held at a value or left automatic. Values stay in the SoC's units.
++The WDR short-frame fields are written back unchanged. Other SoCs return
++RSS_ERR_NOTSUP.
++
++For a camera aimed at a TV for ambient lighting, auto-exposure brightens
++dark scenes, so the light does not follow the picture.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++Signed-off-by: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++---
++ include/raptor_hal.h | 19 ++++++++++++
++ src/hal_common.c     |  4 +++
++ src/hal_isp.c        | 73 ++++++++++++++++++++++++++++++++++++++++++++
++ 3 files changed, 96 insertions(+)
++
++diff --git a/include/raptor_hal.h b/include/raptor_hal.h
++index b8ab3cb..c49bdf7 100644
++--- a/include/raptor_hal.h
+++++ b/include/raptor_hal.h
++@@ -550,6 +550,23 @@ typedef struct {
++     uint32_t valid_mask;
++ } rss_exposure_t;
++ 
+++/* Manual AE (T23/T31: Get/SetAeAttr). Each control is either automatic
+++ * (manual = 0) or held at value, in the vendor's units: integration time in
+++ * sensor lines, gains in the SDK's AE gain format. Read the current values
+++ * with isp_get_ae_manual before choosing new ones. */
+++typedef struct {
+++    int manual;
+++    uint32_t value;
+++} rss_ae_ctrl_t;
+++
+++typedef struct {
+++    int freeze;            /* hold every AE output where it is */
+++    rss_ae_ctrl_t it;      /* integration time (lines) */
+++    rss_ae_ctrl_t again;   /* sensor analog gain */
+++    rss_ae_ctrl_t dgain;   /* sensor digital gain */
+++    rss_ae_ctrl_t ispdgain; /* ISP digital gain */
+++} rss_ae_manual_t;
+++
++ /* White balance mode (matches ISP_CORE_WB_MODE_* from libimp) */
++ typedef enum {
++     RSS_WB_AUTO = 0,
++@@ -1049,6 +1066,8 @@ typedef struct rss_hal_ops {
++     int (*isp_get_ae_target_list)(void *ctx, void *target_list);
++     int (*isp_set_ae_target_list)(void *ctx, const void *target_list);
++     int (*isp_set_ae_freeze)(void *ctx, int enable);
+++    int (*isp_get_ae_manual)(void *ctx, rss_ae_manual_t *m);
+++    int (*isp_set_ae_manual)(void *ctx, const rss_ae_manual_t *m);
++     int (*isp_get_af_zone)(void *ctx, void *af_zone);
++     int (*isp_get_awb_clust)(void *ctx, void *clust);
++     int (*isp_set_awb_clust)(void *ctx, const void *clust);
++diff --git a/src/hal_common.c b/src/hal_common.c
++index 88bdfce..0084699 100644
++--- a/src/hal_common.c
+++++ b/src/hal_common.c
++@@ -274,6 +274,8 @@ extern int hal_isp_get_ae_state(void *ctx, void *ae_state);
++ extern int hal_isp_get_ae_target_list(void *ctx, void *target_list);
++ extern int hal_isp_set_ae_target_list(void *ctx, const void *target_list);
++ extern int hal_isp_set_ae_freeze(void *ctx, int enable);
+++extern int hal_isp_get_ae_manual(void *ctx, rss_ae_manual_t *m);
+++extern int hal_isp_set_ae_manual(void *ctx, const rss_ae_manual_t *m);
++ extern int hal_isp_get_af_zone(void *ctx, void *af_zone);
++ extern int hal_isp_get_awb_clust(void *ctx, void *clust);
++ extern int hal_isp_set_awb_clust(void *ctx, const void *clust);
++@@ -1101,6 +1103,8 @@ static const rss_hal_ops_t g_ops = {
++     .isp_get_ae_target_list = hal_isp_get_ae_target_list,
++     .isp_set_ae_target_list = hal_isp_set_ae_target_list,
++     .isp_set_ae_freeze = hal_isp_set_ae_freeze,
+++    .isp_get_ae_manual = hal_isp_get_ae_manual,
+++    .isp_set_ae_manual = hal_isp_set_ae_manual,
++     .isp_get_af_zone = hal_isp_get_af_zone,
++     .isp_get_awb_clust = hal_isp_get_awb_clust,
++     .isp_set_awb_clust = hal_isp_set_awb_clust,
++diff --git a/src/hal_isp.c b/src/hal_isp.c
++index 754b792..16060e8 100644
++--- a/src/hal_isp.c
+++++ b/src/hal_isp.c
++@@ -2658,6 +2658,79 @@ int hal_isp_set_ae_freeze(void *ctx, int enable)
++ #endif
++ }
++ 
+++/* ================================================================
+++ * MANUAL AE (Get/SetAeAttr, linear-mode fields only)
+++ *
+++ * T31 only: the field layout below is T31's IMPISPAEAttr. The WDR
+++ * short-frame fields are read back and written unchanged.
+++ * ================================================================ */
+++
+++#if defined(PLATFORM_T31)
+++static int ae_on(IMPISPTuningOpsMode m)
+++{
+++    return m == IMPISP_TUNING_OPS_MODE_ENABLE;
+++}
+++
+++static IMPISPTuningOpsMode ae_mode(int on)
+++{
+++    return on ? IMPISP_TUNING_OPS_MODE_ENABLE : IMPISP_TUNING_OPS_MODE_DISABLE;
+++}
+++#endif
+++
+++int hal_isp_get_ae_manual(void *ctx, rss_ae_manual_t *m)
+++{
+++    (void)ctx;
+++    if (!m)
+++        return RSS_ERR_INVAL;
+++
+++#if defined(PLATFORM_T31)
+++    IMPISPAEAttr a;
+++    memset(&a, 0, sizeof(a));
+++    int ret = IMP_ISP_Tuning_GetAeAttr(&a);
+++    if (ret != 0)
+++        return ret;
+++    m->freeze = ae_on(a.AeFreezenEn);
+++    m->it.manual = ae_on(a.AeItManualEn);
+++    m->it.value = a.AeIt;
+++    m->again.manual = ae_on(a.AeAGainManualEn);
+++    m->again.value = a.AeAGain;
+++    m->dgain.manual = ae_on(a.AeDGainManualEn);
+++    m->dgain.value = a.AeDGain;
+++    m->ispdgain.manual = ae_on(a.AeIspDGainManualEn);
+++    m->ispdgain.value = a.AeIspDGain;
+++    return RSS_OK;
+++#else
+++    return RSS_ERR_NOTSUP;
+++#endif
+++}
+++
+++int hal_isp_set_ae_manual(void *ctx, const rss_ae_manual_t *m)
+++{
+++    (void)ctx;
+++    if (!m)
+++        return RSS_ERR_INVAL;
+++
+++#if defined(PLATFORM_T31)
+++    IMPISPAEAttr a;
+++    memset(&a, 0, sizeof(a));
+++    int ret = IMP_ISP_Tuning_GetAeAttr(&a);
+++    if (ret != 0)
+++        return ret;
+++    a.AeFreezenEn = ae_mode(m->freeze);
+++    a.AeItManualEn = ae_mode(m->it.manual);
+++    a.AeIt = m->it.value;
+++    a.AeAGainManualEn = ae_mode(m->again.manual);
+++    a.AeAGain = m->again.value;
+++    a.AeDGainManualEn = ae_mode(m->dgain.manual);
+++    a.AeDGain = m->dgain.value;
+++    a.AeIspDGainManualEn = ae_mode(m->ispdgain.manual);
+++    a.AeIspDGain = m->ispdgain.value;
+++    return IMP_ISP_Tuning_SetAeAttr(&a);
+++#else
+++    return RSS_ERR_NOTSUP;
+++#endif
+++}
+++
++ /* ================================================================
++  * AF ZONE GETTER
++  *
++-- 
++2.54.0.windows.1
++
+diff --git a/package/thingino-raptor/0006-rvd-fixed-exposure-and-white-balance.patch b/package/thingino-raptor/0006-rvd-fixed-exposure-and-white-balance.patch
+new file mode 100644
+index 0000000..63bc6b9
+--- /dev/null
++++ b/package/thingino-raptor/0006-rvd-fixed-exposure-and-white-balance.patch
+@@ -0,0 +1,254 @@
++From 0a9ce9ba55bde322f54a01dcc51a3e0395cb5b5d Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 5 Dec 2026 03:59:53 -0600
++Subject: [PATCH] rvd: fixed exposure and white balance
++
++New rvd commands: get-ae-manual (manual AE state in SoC units, plus the
++measured exposure) and set-ae-manual <it|again|dgain|ispdgain> <n|auto>,
++set-ae-manual freeze <on|off>, set-ae-manual auto. They use the new HAL
++isp_get/set_ae_manual (T31).
++
++[image] ae_it / ae_again / ae_dgain / ae_ispdgain hold those controls
++from startup, and wb_mode = manual with wb_r / wb_b fixes white balance.
++Absent keys leave the control automatic, so existing configs are
++unchanged.
++
++Needs raptor-hal with isp_get_ae_manual / isp_set_ae_manual.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++Signed-off-by: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++---
++ config/raptor.conf             | 10 +++++
++ raptorctl/raptorctl_dispatch.c |  7 ++++
++ raptorctl/raptorctl_help.c     |  2 +
++ rvd/rvd.h                      |  1 +
++ rvd/rvd_ctrl.c                 | 74 ++++++++++++++++++++++++++++++++++
++ rvd/rvd_pipeline.c             | 49 ++++++++++++++++++++++
++ 6 files changed, 143 insertions(+)
++
++diff --git a/config/raptor.conf b/config/raptor.conf
++index 240b0bd..c139bd5 100644
++--- a/config/raptor.conf
+++++ b/config/raptor.conf
++@@ -149,6 +149,16 @@ video_device = /dev/video0
++ # backlight_comp = 0           # backlight compensation (0-10, T23/T31 only)
++ # hflip = 0                    # horizontal flip (0 or 1)
++ # vflip = 0                    # vertical flip (0 or 1)
+++# Fixed exposure (T31). Each key set holds that control; absent = automatic.
+++# Values are the SoC's AE units: read them with `raptorctl rvd get-ae-manual`.
+++# ae_it = 1000                 # integration time (sensor lines)
+++# ae_again = 0                 # sensor analog gain
+++# ae_dgain = 0                 # sensor digital gain
+++# ae_ispdgain = 0              # ISP digital gain
+++# Fixed white balance: wb_mode = manual with wb_r / wb_b as `rvd set-wb`.
+++# wb_mode = auto
+++# wb_r = 0
+++# wb_b = 0
++ 
++ # -- Sensor 1 image (multi-sensor only) --
++ # [sensor1_image]
++diff --git a/raptorctl/raptorctl_dispatch.c b/raptorctl/raptorctl_dispatch.c
++index c573a41..ef4bc89 100644
++--- a/raptorctl/raptorctl_dispatch.c
+++++ b/raptorctl/raptorctl_dispatch.c
++@@ -117,6 +117,9 @@ static const struct cmd_arg args_rc_mode[] = {
++ static const struct cmd_arg args_wb[] = {
++ 	{"mode", A_STR}, {"r_gain", A_INT}, {"b_gain", A_INT}, {"g_gain", A_INT}, {NULL, A_END}};
++ 
+++static const struct cmd_arg args_ae_manual[] = {
+++	{"control", A_STR}, {"value", A_STR}, {NULL, A_END}};
+++
++ /* The AWB RGB channel offset: a post-AWB trim, not white balance. */
++ static const struct cmd_arg args_coefft[] = {
++ 	{"r_coefft", A_INT}, {"g_coefft", A_INT}, {"b_coefft", A_INT}, {NULL, A_END}};
++@@ -270,6 +273,10 @@ static const struct cmd_def cmd_table[] = {
++ 	{"get-rgb-coefft", NULL, 0, args_none},
++ 	{"set-rgb-coefft", NULL, 1, args_coefft},
++ 
+++	/* Fixed exposure */
+++	{"get-ae-manual", NULL, 0, args_none},
+++	{"set-ae-manual", NULL, 1, args_ae_manual},
+++
++ 	/* Sentinel */
++ 	{NULL, NULL, 0, NULL},
++ };
++diff --git a/raptorctl/raptorctl_help.c b/raptorctl/raptorctl_help.c
++index eb0a403..79698c8 100644
++--- a/raptorctl/raptorctl_help.c
+++++ b/raptorctl/raptorctl_help.c
++@@ -83,6 +83,8 @@ const struct help_entry help_entries[] = {
++ 	{"rvd", "set-vflip <0|1>                     Vertical flip"},
++ 	{"rvd", "set-antiflicker <0|1|2>             Off/50Hz/60Hz"},
++ 	{"rvd", "set-ae-comp <val>                   AE compensation"},
+++	{"rvd", "get-ae-manual                       Show manual AE state (SoC units, T31)"},
+++	{"rvd", "set-ae-manual <ctl> [val]           it|again|dgain|ispdgain <n|auto>, freeze <on|off>, auto"},
++ 	{"rvd", "set-max-again <val>                 Max analog gain"},
++ 	{"rvd", "set-max-dgain <val>                 Max digital gain"},
++ 	{"rvd", "set-dpc <val>                       Dead pixel correction (0-255)"},
++diff --git a/rvd/rvd.h b/rvd/rvd.h
++index 27f48c8..75cb2bf 100644
++--- a/rvd/rvd.h
+++++ b/rvd/rvd.h
++@@ -247,6 +247,7 @@ void rvd_stream_deinit(rvd_state_t *st, int idx);
++ int rvd_stream_restart_vbs_fallback(rvd_state_t *st, int chn);
++ int rvd_stream_start(rvd_state_t *st, int idx);
++ void rvd_apply_flip(rvd_state_t *st);
+++void rvd_apply_exposure_config(rvd_state_t *st);
++ void rvd_stream_stop(rvd_state_t *st, int idx);
++ 
++ /* Extra streams: rvd_extra_attach builds every configured extra stream not
++diff --git a/rvd/rvd_ctrl.c b/rvd/rvd_ctrl.c
++index 990cf9e..817dcab 100644
++--- a/rvd/rvd_ctrl.c
+++++ b/rvd/rvd_ctrl.c
++@@ -1309,6 +1309,80 @@ static int handle_isp_cmd(const char *cmd, const char *cmd_json, rvd_state_t *st
++ 		return rss_ctrl_resp_json(resp, resp_size, r);
++ 	}
++ 
+++	if (strcmp(cmd, "get-ae-manual") == 0) {
+++		rss_ae_manual_t m = {0};
+++		int ret = RSS_HAL_CALL(st->ops, isp_get_ae_manual, st->hal_ctx, &m);
+++		if (ret != RSS_OK)
+++			return fmt_hal_result(resp, resp_size, ret);
+++		rss_exposure_t exp = {0};
+++		RSS_HAL_CALL(st->ops, isp_get_exposure, st->hal_ctx, &exp);
+++		cJSON *r = cJSON_CreateObject();
+++		cJSON_AddStringToObject(r, "status", "ok");
+++		cJSON_AddBoolToObject(r, "freeze", m.freeze);
+++		const struct {
+++			const char *name;
+++			rss_ae_ctrl_t *c;
+++		} ctl[] = {{"it", &m.it}, {"again", &m.again}, {"dgain", &m.dgain}, {"ispdgain", &m.ispdgain}};
+++		for (size_t i = 0; i < sizeof(ctl) / sizeof(ctl[0]); i++) {
+++			cJSON *o = cJSON_AddObjectToObject(r, ctl[i].name);
+++			cJSON_AddStringToObject(o, "mode", ctl[i].c->manual ? "manual" : "auto");
+++			cJSON_AddNumberToObject(o, "value", (double)ctl[i].c->value);
+++		}
+++		cJSON_AddNumberToObject(r, "exposure_us", (double)exp.exposure_time);
+++		cJSON_AddNumberToObject(r, "total_gain", (double)exp.total_gain);
+++		cJSON_AddNumberToObject(r, "ae_luma", (double)exp.ae_luma);
+++		return rss_ctrl_resp_json(resp, resp_size, r);
+++	}
+++
+++	/* set-ae-manual <it|again|dgain|ispdgain> <value|auto>,
+++	 * set-ae-manual freeze <on|off>, set-ae-manual auto (everything back) */
+++	if (strcmp(cmd, "set-ae-manual") == 0) {
+++		char control[16] = "", value[16] = "";
+++		rss_json_get_str(cmd_json, "control", control, sizeof(control));
+++		rss_json_get_str(cmd_json, "value", value, sizeof(value));
+++		rss_ae_manual_t m = {0};
+++		int ret = RSS_HAL_CALL(st->ops, isp_get_ae_manual, st->hal_ctx, &m);
+++		if (ret != RSS_OK)
+++			return fmt_hal_result(resp, resp_size, ret);
+++		rss_ae_ctrl_t *c = NULL;
+++		if (strcmp(control, "it") == 0)
+++			c = &m.it;
+++		else if (strcmp(control, "again") == 0)
+++			c = &m.again;
+++		else if (strcmp(control, "dgain") == 0)
+++			c = &m.dgain;
+++		else if (strcmp(control, "ispdgain") == 0)
+++			c = &m.ispdgain;
+++
+++		if (strcmp(control, "auto") == 0) {
+++			m.freeze = 0;
+++			m.it.manual = m.again.manual = m.dgain.manual = m.ispdgain.manual = 0;
+++		} else if (strcmp(control, "freeze") == 0) {
+++			if (strcmp(value, "on") == 0)
+++				m.freeze = 1;
+++			else if (strcmp(value, "off") == 0)
+++				m.freeze = 0;
+++			else
+++				return rss_ctrl_resp_error(resp, resp_size, "freeze takes on or off");
+++		} else if (c) {
+++			char *end = NULL;
+++			unsigned long v = strtoul(value, &end, 0);
+++			if (strcmp(value, "auto") == 0) {
+++				c->manual = 0;
+++			} else if (value[0] && end && *end == '\0') {
+++				c->manual = 1;
+++				c->value = (uint32_t)v;
+++			} else {
+++				return rss_ctrl_resp_error(resp, resp_size, "value must be a number or auto");
+++			}
+++		} else {
+++			return rss_ctrl_resp_error(resp, resp_size,
+++						   "control: it, again, dgain, ispdgain, freeze or auto");
+++		}
+++		ret = RSS_HAL_CALL(st->ops, isp_set_ae_manual, st->hal_ctx, &m);
+++		return fmt_hal_result(resp, resp_size, ret);
+++	}
+++
++ 	if (strcmp(cmd, "set-running-mode") == 0) {
++ 		char mode_str[8];
++ 		if (rss_json_get_str(cmd_json, "value", mode_str, sizeof(mode_str)) == 0) {
++diff --git a/rvd/rvd_pipeline.c b/rvd/rvd_pipeline.c
++index f663d66..988ef83 100644
++--- a/rvd/rvd_pipeline.c
+++++ b/rvd/rvd_pipeline.c
++@@ -278,6 +278,8 @@ static void rvd_apply_image_defaults(rvd_state_t *st)
++ 	RSS_HAL_CALL(st->ops, isp_set_antiflicker, st->hal_ctx, antiflicker);
++ 	RSS_HAL_CALL(st->ops, isp_set_hflip, st->hal_ctx, hflip);
++ 	RSS_HAL_CALL(st->ops, isp_set_vflip, st->hal_ctx, vflip);
+++	if (!multi)
+++		rvd_apply_exposure_config(st);
++ 
++ 	RSS_DEBUG("isp tuning: brightness=%d contrast=%d saturation=%d "
++ 		  "sharpness=%d",
++@@ -289,6 +291,53 @@ static void rvd_apply_image_defaults(rvd_state_t *st)
++ 		  ret == RSS_OK);
++ }
++ 
+++/* Fixed exposure and white balance from [image]. A key that is absent
+++ * leaves that control automatic. ae_it / ae_again / ae_dgain / ae_ispdgain
+++ * are in the SoC's own AE units (read them with `rvd get-ae-manual`);
+++ * wb_mode = manual takes wb_r / wb_b as `rvd set-wb manual` does. */
+++void rvd_apply_exposure_config(rvd_state_t *st)
+++{
+++	rss_config_t *cfg = st->cfg;
+++	rss_ae_manual_t m;
+++	if (RSS_HAL_CALL(st->ops, isp_get_ae_manual, st->hal_ctx, &m) == RSS_OK) {
+++		struct {
+++			const char *key;
+++			rss_ae_ctrl_t *c;
+++		} keys[] = {{"ae_it", &m.it},
+++			    {"ae_again", &m.again},
+++			    {"ae_dgain", &m.dgain},
+++			    {"ae_ispdgain", &m.ispdgain}};
+++		bool any = false;
+++		for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+++			int v = rss_config_get_int(cfg, "image", keys[i].key, -1);
+++			if (v >= 0) {
+++				keys[i].c->manual = 1;
+++				keys[i].c->value = (uint32_t)v;
+++				any = true;
+++			}
+++		}
+++		if (any) {
+++			int ret = RSS_HAL_CALL(st->ops, isp_set_ae_manual, st->hal_ctx, &m);
+++			RSS_INFO("fixed exposure: it=%s%u again=%s%u dgain=%s%u ispdgain=%s%u (%d)",
+++				 m.it.manual ? "" : "auto/", m.it.value,
+++				 m.again.manual ? "" : "auto/", m.again.value,
+++				 m.dgain.manual ? "" : "auto/", m.dgain.value,
+++				 m.ispdgain.manual ? "" : "auto/", m.ispdgain.value, ret);
+++		}
+++	}
+++
+++	const char *mode = rss_config_get_str(cfg, "image", "wb_mode", "auto");
+++	if (mode && strcmp(mode, "manual") == 0) {
+++		rss_wb_config_t wb = {0};
+++		RSS_HAL_CALL(st->ops, isp_get_wb, st->hal_ctx, &wb);
+++		wb.mode = RSS_WB_MANUAL;
+++		wb.r_gain = (uint16_t)rss_config_get_int(cfg, "image", "wb_r", wb.r_gain);
+++		wb.b_gain = (uint16_t)rss_config_get_int(cfg, "image", "wb_b", wb.b_gain);
+++		int ret = RSS_HAL_CALL(st->ops, isp_set_wb, st->hal_ctx, &wb);
+++		RSS_INFO("fixed white balance: r=%u b=%u (%d)", wb.r_gain, wb.b_gain, ret);
+++	}
+++}
+++
++ /* T32 loses a flip set before the channels run (get-isp reads 0/0), so the
++  * configured one is applied again once they do. Single sensor: the
++  * per-sensor path sets its own. */
++-- 
++2.54.0.windows.1
++
+-- 
+2.54.0.windows.1
+
