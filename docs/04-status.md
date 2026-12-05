@@ -253,3 +253,8 @@ scene. Tuned on a paused colourful frame (320×180 straightened; "black" = darke
 Set **`brightness = 105`, `saturation = 150`** (contrast 128), saved. Hyperion LEDs on the same
 frame afterwards: mean saturation 0.79, 0 of 88 near-white. Raising contrast mostly added
 clipping. Drying the lens should lower the black floor further; re-tune after that.
+
+**Exposure trimmed to `ae_it = 90` (2.5 ms), saved,** after the user saw pale highlights on a
+fluid-sim video. An interleaved A/B over 70 s of playing video (bright-area min/max ratio, where
+lower = more saturated): 3.1 ms 0.10, 2.2 ms 0.07; no blown whites at either. Part of the
+paleness is the video's own white-hot cores.
