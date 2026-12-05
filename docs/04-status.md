@@ -196,6 +196,13 @@ image processing (a few ms). 10 on and 10 off transitions each:
 |---|---|---|
 | decay, 300 ms, 25 Hz (current) | 321 ms (286–369) | 351 ms (331–374) |
 | off | 156 ms (133–178) | 148 ms (131–156) |
+| decay, 120 ms, 25 Hz (set 2026-12-05, user OK) | 204 ms (183–216) | 231 ms (215–271) |
 
 So the hardware chain is about 150 ms and smoothing adds about 170–200 ms. The camera delivered
 frames every 33.3 ms throughout.
+
+**Flicker (HW, 2026-12-05):** paused full-white screen, 90 UVC frames per exposure, TV centre:
+frame-to-frame std of the mean / mean and moving row-profile residual (banding).
+3.1 ms: 0.02 % / 0.04 %; 8.3 ms: 0.01 % / 0.02 %; 1.7 ms: 0.02 % / 0.06 %. No flicker: the TV
+backlight is steady at its current brightness. Re-check if the TV backlight is turned far down,
+because some panels switch to PWM dimming there.
