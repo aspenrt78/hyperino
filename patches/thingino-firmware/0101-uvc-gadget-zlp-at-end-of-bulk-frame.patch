@@ -1,0 +1,24 @@
+uvc gadget: send a ZLP when a bulk frame ends on a packet boundary
+
+uvc_video_encode_bulk() only asked for a zero-length packet when a payload
+reached max_payload_size. When a frame ended with a request that was a
+whole number of max-packet-size packets, no short packet closed the
+payload, so the host read the next payload's 2-byte header as image data
+(seen as 02 80 / 02 81 after the JPEG EOI on ~1 in 150 1080p frames).
+
+--- a/drivers/usb/gadget/uvc_video.c	2026-12-04 22:42:56.589687500 -0600
++++ b/drivers/usb/gadget/uvc_video.c	2026-12-04 22:42:59.737529600 -0600
+@@ -80,7 +80,12 @@
+ 	len -= ret;
+ 
+ 	req->length = video->req_size - len;
+-	req->zero = video->payload_size == video->max_payload_size;
++	/* A bulk payload ends with a short packet. When it ends on a
++	 * packet boundary (at max_payload_size, or at the end of a frame
++	 * whose last request is a whole number of packets) a ZLP must
++	 * follow, or the host reads the next payload header as data. */
++	req->zero = video->payload_size == video->max_payload_size ||
++		    buf->bytesused == video->queue.buf_used;
+ 
+ 	if (buf->bytesused == video->queue.buf_used) {
+ 		video->queue.buf_used = 0;

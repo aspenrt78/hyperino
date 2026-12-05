@@ -1,0 +1,179 @@
+From 64a30b5d2cc9c160bc8b252b156c98f428826fe7 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 22:43:33 -0600
+Subject: [PATCH 6/6] UVC: ZLP at end of bulk frames; rwc stale-data and H.264
+ IDR fixes
+
+Fixes the two bugs found on the Wyze Cam v3: stale bytes from the previous
+session at the start of each capture, and a payload header read as image
+data when a frame ended on a packet boundary.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...-uvc-gadget-zlp-at-end-of-bulk-frame.patch |  24 ++++
+ ...-at-session-start-h264-starts-on-idr.patch | 122 ++++++++++++++++++
+ 2 files changed, 146 insertions(+)
+ create mode 100644 package/all-patches/linux/3.10.14/t31/0101-uvc-gadget-zlp-at-end-of-bulk-frame.patch
+ create mode 100644 package/thingino-raptor/0004-rwc-no-stale-data-at-session-start-h264-starts-on-idr.patch
+
+diff --git a/package/all-patches/linux/3.10.14/t31/0101-uvc-gadget-zlp-at-end-of-bulk-frame.patch b/package/all-patches/linux/3.10.14/t31/0101-uvc-gadget-zlp-at-end-of-bulk-frame.patch
+new file mode 100644
+index 0000000..6408d41
+--- /dev/null
++++ b/package/all-patches/linux/3.10.14/t31/0101-uvc-gadget-zlp-at-end-of-bulk-frame.patch
+@@ -0,0 +1,24 @@
++uvc gadget: send a ZLP when a bulk frame ends on a packet boundary
++
++uvc_video_encode_bulk() only asked for a zero-length packet when a payload
++reached max_payload_size. When a frame ended with a request that was a
++whole number of max-packet-size packets, no short packet closed the
++payload, so the host read the next payload's 2-byte header as image data
++(seen as 02 80 / 02 81 after the JPEG EOI on ~1 in 150 1080p frames).
++
++--- a/drivers/usb/gadget/uvc_video.c	2026-12-04 22:42:56.589687500 -0600
+++++ b/drivers/usb/gadget/uvc_video.c	2026-12-04 22:42:59.737529600 -0600
++@@ -80,7 +80,12 @@
++ 	len -= ret;
++ 
++ 	req->length = video->req_size - len;
++-	req->zero = video->payload_size == video->max_payload_size;
+++	/* A bulk payload ends with a short packet. When it ends on a
+++	 * packet boundary (at max_payload_size, or at the end of a frame
+++	 * whose last request is a whole number of packets) a ZLP must
+++	 * follow, or the host reads the next payload header as data. */
+++	req->zero = video->payload_size == video->max_payload_size ||
+++		    buf->bytesused == video->queue.buf_used;
++ 
++ 	if (buf->bytesused == video->queue.buf_used) {
++ 		video->queue.buf_used = 0;
+diff --git a/package/thingino-raptor/0004-rwc-no-stale-data-at-session-start-h264-starts-on-idr.patch b/package/thingino-raptor/0004-rwc-no-stale-data-at-session-start-h264-starts-on-idr.patch
+new file mode 100644
+index 0000000..5ade58f
+--- /dev/null
++++ b/package/thingino-raptor/0004-rwc-no-stale-data-at-session-start-h264-starts-on-idr.patch
+@@ -0,0 +1,122 @@
++From fe308ab606d9a0b61f4d0b938623dbaa5e5e6157 Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Fri, 4 Dec 2026 22:43:18 -0600
++Subject: [PATCH] rwc: no stale data at session start; H.264 starts on an IDR
++
++Bulk hosts start reading as soon as COMMIT completes, before rwc sees the
++COMMIT event, so whatever the previous session left queued in the gadget
++went out first: the tail of an old frame, then whole old frames. A PROBE
++while streaming now stops the old stream; the host cannot commit before
++rwc has answered its GET_CUR, so the queue is empty by then.
++
++H.264 sessions (and reattaches, torn copies, oversized frames) hold
++frames back until an IDR, so the first thing a decoder sees is SPS, PPS
++and a keyframe.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ rwc/rwc_main.c | 37 ++++++++++++++++++++++++++++++++-----
++ 1 file changed, 32 insertions(+), 5 deletions(-)
++
++diff --git a/rwc/rwc_main.c b/rwc/rwc_main.c
++index b9fdb44..3b051ad 100644
++--- a/rwc/rwc_main.c
+++++ b/rwc/rwc_main.c
++@@ -112,6 +112,7 @@ typedef struct {
++ 	int64_t next_due_us;	/* pacing: earliest time for the next frame */
++ 	uint64_t busy_seq;	/* last seq counted as drop_busy */
++ 	bool warned_slow_source;
+++	bool need_key;		/* H.264: hold frames back until an IDR */
++ 
++ 	/* Audio */
++ 	int mic_fd;
++@@ -292,6 +293,16 @@ static void handle_data_event(rwc_state_t *st, const struct uvc_request_data *da
++ 		  rwc_kind_name(rwc_modes_format(&st->modes, c.format)->kind), c.frame,
++ 		  fr ? fr->width : 0, fr ? fr->height : 0, c.interval);
++ 
+++	/* A PROBE while streaming means the host is negotiating a new
+++	 * session. Bulk hosts start reading the instant COMMIT completes,
+++	 * before we see it, so anything still queued from the old session
+++	 * would reach them first. Stop now: the GET_CUR the host needs
+++	 * before it can commit is answered only after this. */
+++	if (!is_commit && st->streaming) {
+++		RSS_INFO("new negotiation, stopping the previous stream");
+++		stop_streaming(st);
+++	}
+++
++ 	/* Bulk mode: start/restart streaming after COMMIT (no STREAMON event) */
++ 	if (is_commit) {
++ 		bool same = st->streaming && st->cur.format == c.format &&
++@@ -533,7 +544,8 @@ static int start_streaming(rwc_state_t *st)
++ 	st->stats.win_start = now_us();
++ 	st->stats.win_frames = 0;
++ 
++-	if (f->kind == RWC_KIND_H264)
+++	st->need_key = f->kind == RWC_KIND_H264;
+++	if (st->need_key)
++ 		rss_ring_request_idr(st->src->ring);
++ 
++ 	RSS_INFO("streaming: %s %ux%u @ %u fps from ring %s (%ux%u @ %u/%u)",
++@@ -734,8 +746,10 @@ static void deliver_frame(rwc_state_t *st)
++ 			st->src = ring_for(st, f->kind, fr->width, fr->height);
++ 			st->read_seq = 0;
++ 			st->last_new_us = now;
++-			if (st->src && f->kind == RWC_KIND_H264)
+++			if (st->src && f->kind == RWC_KIND_H264) {
+++				st->need_key = true;
++ 				rss_ring_request_idr(st->src->ring);
+++			}
++ 		}
++ 		return;
++ 	}
++@@ -807,8 +821,10 @@ static void deliver_frame(rwc_state_t *st)
++ 				/* The writer lapped the peek mid-copy: the copy is
++ 				 * torn. Drop it; recover on a fresh IDR. */
++ 				st->stats.bad_frames++;
++-				if (compressed_seq)
+++				if (compressed_seq) {
+++					st->need_key = true;
++ 					rss_ring_request_idr(ring);
+++				}
++ 				return;
++ 			}
++ 		}
++@@ -825,13 +841,22 @@ static void deliver_frame(rwc_state_t *st)
++ 		st->stats.bad_frames++;
++ 		RSS_WARN("frame of %u bytes does not fit the %zu byte buffer, dropped", length,
++ 			 ub->length);
++-		if (compressed_seq)
+++		if (compressed_seq) {
+++			st->need_key = true;
++ 			rss_ring_request_idr(ring);
+++		}
++ 		return;
++ 	}
++ 	if (ret != 0 || length == 0)
++ 		return;
++ 
+++	/* A decoder can only start on an IDR (it carries SPS and PPS). */
+++	if (compressed_seq && st->need_key) {
+++		if (!meta.is_key)
+++			return;
+++		st->need_key = false;
+++	}
+++
++ 	const uint8_t *p = ub->start;
++ 	if (f->kind == RWC_KIND_MJPEG && (length < 4 || p[0] != 0xFF || p[1] != 0xD8)) {
++ 		st->stats.bad_frames++;
++@@ -1420,8 +1445,10 @@ int main(int argc, char **argv)
++ 					RSS_INFO("reattached to ring %s", st.src->name);
++ 					st.read_seq = 0;
++ 					st.last_new_us = now;
++-					if (cf->kind == RWC_KIND_H264)
+++					if (cf->kind == RWC_KIND_H264) {
+++						st.need_key = true;
++ 						rss_ring_request_idr(st.src->ring);
+++					}
++ 				}
++ 			}
++ 		}
++-- 
++2.54.0.windows.1
++
+-- 
+2.54.0.windows.1
+
