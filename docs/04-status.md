@@ -63,6 +63,30 @@ host (`/root/thingino-dfu/`) to read or write the flash over USB.
 
 The server's port behind its ASMedia hub (3-9.3) never enumerates the camera; port 3-4 works.
 
+**Open: the gadget sometimes stays soft-disconnected after `webcam-stop`/`webcam-start`.** DCTL
+(0x13500804) keeps SftDiscon=1 because the dwc2 driver ignores `soft_connect` (its pullup bails
+on its plugin/lx_state bookkeeping). Clearing the bit by hand (`devmem 0x13500804 32 0x8000`)
+reconnects at once. Planned fix: S31raptor checks DCTL after connecting and clears it if needed.
+It goes in the same build as the warm-reboot fix.
+
+## Production Hyperion (LXC 159), 2026-12-05
+
+Hyperion 2.2.1 captures the camera: MJPEG 640×360 @ 30, `multicolor_mean` mapping, WLED output
+unchanged. Backup of the previous config is `/root/.hyperion/db/before-wyzecam.db` in CT 159.
+A test instance in LXC 160 measured 2.7 % of one core and 25 LED updates/s (smoothing rate).
+
+Host plumbing (on the Proxmox host):
+- `/etc/udev/rules.d/99-wyzecam.rules`: matches 1d6b:0102 "Raptor Webcam" index 0, creates
+  `/dev/wyzecam` with mode 0666, and runs `/usr/local/sbin/wyzecam-hotplug`.
+- `/var/lib/wyzecam/video0`: a persistent char node (81:0, owned 100000) that LXC 159 and 160
+  bind-mount as `/dev/video0` (`lxc.mount.entry … optional` plus `lxc.cgroup2.devices.allow:
+  c 81:* rwm`). Binding the devtmpfs node goes stale on every camera re-enumeration, and
+  Proxmox `devN` passthrough stops the CT from starting without the camera, hence this node.
+- `wyzecam-hotplug` rewrites the node if the camera's number changes, and starts
+  `wyzecam-hyperion-kick`, which toggles Hyperion's V4L component through its JSON API.
+  Hyperion does not reopen a V4L2 device that went away. Verified: capture resumes on its own.
+- Original CT 159 config: `/root/159.conf.before-wyzecam`.
+
 ## Not done yet
 
 - Phase 2 leftovers: physical replug on Linux, 10-minute load test with RTSP, host suspend,
