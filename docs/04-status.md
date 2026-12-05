@@ -306,3 +306,13 @@ green but the LEDs were very dark green. Hyperion gamma 2.2 (all channels) maps 
 WLED applies no gamma in realtime mode (`if.live.no-gc = true`), so there is no double gamma.
 Hyperion gamma set to **1.6** on R/G/B (40 % → 23 %). Previous colour block in
 `backups/hyperion/color-before-gamma.json`.
+
+**LEDs stuck on WLED orange from 07:02 to about 07:40 (found from the user's report).** When the
+V4L input dropped at 07:02:47, Hyperion paused ("No source left → switch LED-Device off") and
+the WLED REST call handed WLED back its own state (orange 255/160/0, live false). Toggling V4L
+back on restored the input, but **the LEDDEVICE component stayed disabled**: Hyperion computed
+correct colours and sent nothing, so WLED showed orange. Enabling LEDDEVICE fixed it at once
+(WLED live: DDP from the Hyperion host). `componentstate` needs no auth on the HTTP JSON-RPC.
+`/usr/local/sbin/wyzecam-hyperion-kick` on the host now also switches LEDDEVICE on after the V4L
+restart (backup `/root/wyzecam-hyperion-kick.bak`). The tone and gamma feedback in this window
+was judged from the web preview, not the room.
