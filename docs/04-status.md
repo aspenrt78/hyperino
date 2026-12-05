@@ -206,3 +206,33 @@ frame-to-frame std of the mean / mean and moving row-profile residual (banding).
 3.1 ms: 0.02 % / 0.04 %; 8.3 ms: 0.01 % / 0.02 %; 1.7 ms: 0.02 % / 0.06 %. No flicker: the TV
 backlight is steady at its current brightness. Re-check if the TV backlight is turned far down,
 because some panels switch to PWM dimming there.
+
+## Phase 4: lens + perspective rectification (thingino `3b26a0c`, HW 2026-12-05)
+
+**Calibration** (white full screen, room lights off, `backups/hyperion/calibration/`):
+- Edges: the sharpest brightness step on scan lines (`tvedges.py`). A threshold took in the glow
+  above the panel. The bottom edge only spans x 380–1530, because outside that the scan follows
+  the slanted sides.
+- Lens: one-parameter division model about the frame centre, normalised to the half diagonal
+  (`tvfit.py`). **k = −0.4313** straightens all four edges to rms 1.6/1.1/1.3/1.6 px
+  (top/bottom/left/right). Freeing the centre and k2 at once collapsed the fit.
+- Corners (camera image, fractions): tl 0.02644,0.28770 · tr 0.96576,0.28449 ·
+  br 0.81914,0.87977 · bl 0.17651,0.89684. The inverse lens is the closed-form root of
+  ru = rd/(1 + k rd²). Fixed-point iteration was 7 px off at the top-left corner.
+- Checked on a colour-bar frame and on a stripe pattern (`tvwarp.py`): bars and stripes come
+  out straight and upright, edge to edge.
+
+**Firmware:** Raptor patch 0007. rvd `[rect]` reads NV12 from stream 1 (640×360, framesource
+depth held), remaps it through a LUT (bilinear, 8.8 fixed point) to 160×90 packed YUYV on ring
+`rect`, and rwc offers it via `[webcam] yuyv_streams = rect`, so g_webcam advertises
+`yuyv=160x90`. Unit tests 576/576 (7 new, ASan/UBSan). The C LUT matches the Python reference
+to within 0.018 px (in 1920×1080 pixels).
+
+**On the camera:** `[rect]` enabled with the values above. Host capture of YUYV 160×90: 60
+frames in 2.1 s, the picture straightened. Production Hyperion now uses YUYV 160×90 @ 30,
+sizeDecimation 1, crop 0 (previous grabber settings in
+`backups/hyperion/grabberV4L2-before-rect.json`). rwc: 29.9 fps, 0 bad frames, 0 USB errors.
+CPU: rvd about 31 % (was about 18–21 %), total about 35 %.
+
+The flash again landed in boot-ROM USB mode on the config-restore reboot. `thingino-dfu -b
+--reboot` recovered it remotely (second time).
