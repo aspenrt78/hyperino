@@ -184,3 +184,18 @@ boot. Remote recovery without a replug: `thingino-dfu -b --reboot` on the Proxmo
   calibration wizard, benchmarks.
 - Not run: the upstream `qemu_t31x_webcam` (webcam device type) profile against the new `rwc`.
   This matters for upstreaming, not for this camera.
+
+## Latency (HW, 2026-12-05)
+
+Loop measured by `latency.py`: Hyperion colour priority → WLED (DDP over Wi-Fi) → cove LEDs
+→ seen by the camera in the frame's top-left corner → UVC MJPEG 640×360@30 → ffmpeg on LXC 160,
+with arrival times taken on the host. This is the same chain as TV → LEDs except Hyperion's
+image processing (a few ms). 10 on and 10 off transitions each:
+
+| Hyperion smoothing | LEDs on (median, range) | LEDs off (median, range) |
+|---|---|---|
+| decay, 300 ms, 25 Hz (current) | 321 ms (286–369) | 351 ms (331–374) |
+| off | 156 ms (133–178) | 148 ms (131–156) |
+
+So the hardware chain is about 150 ms and smoothing adds about 170–200 ms. The camera delivered
+frames every 33.3 ms throughout.
