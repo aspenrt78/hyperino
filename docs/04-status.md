@@ -160,6 +160,8 @@ with margin for full white. The LEDs then matched the bars: left wall red, top g
 The lens has internal condensation (fog that does not wipe off). It hurts mostly when the
 room's own white lights are on. Drying is pending.
 
+**White balance calibrated on a colour-bar chart (2026-12-05, room lights off):** the 75 % white bar converged to neutral 101/101/101 at `wb_r = 541`, `wb_b = 401` (from 492/412), saved. Bars then read (RGB): white 102/102/102, yellow 138/145/0, cyan 65/205/172, green 54/240/0, magenta 195/7/223, red 170/0/0, blue 42/13/187. All hues correct, and the ISP renders colours brighter than white. The small red lift in cyan, green and blue is probably scatter from the fogged lens. Re-check after drying.
+
 **Hyperion signal detection on (2026-12-05):** V4L `signalDetection` with R/G/B thresholds 25 %,
 region 0.1–0.9 × 0.1–0.9, `noSignalCounterThreshold` 200 (about 7 s). It should drop the camera
 input, and with it the LEDs, when the TV is off. TV off with the white room lights at 100 % read
