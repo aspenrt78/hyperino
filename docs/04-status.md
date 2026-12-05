@@ -236,3 +236,20 @@ CPU: rvd about 31 % (was about 18–21 %), total about 35 %.
 
 The flash again landed in boot-ROM USB mode on the config-restore reboot. `thingino-dfu -b
 --reboot` recovered it remotely (second time).
+
+**Washed-out LEDs (2026-12-05):** the lens fog lifts black to about 50/255 in the
+straightened view. With `multicolor_mean` that grey mixes into every LED zone, and Hyperion
+then pushes the result toward white: the top-edge LEDs read 255/255/255 on a dark teal/red
+scene. Tuned on a paused colourful frame (320×180 straightened; "black" = darkest 5 %, "colour"
+= the 30 % most chromatic pixels):
+
+| ISP bri/con/sat | black | colour sat | clipped (max ch ≥ 250) |
+|---|---|---|---|
+| 128/128/128 (default) | 87/56/78 | 0.73 | 20.8 % |
+| 105/128/128 | 34/11/30 | 0.82 | 6.1 % |
+| 105/128/155 | 54/12/39 | 0.95 | 18.8 % (single channels of strong colours, not white) |
+| 115/140/150 | 70/25/54 | 0.90 | 26.1 % |
+
+Set **`brightness = 105`, `saturation = 150`** (contrast 128), saved. Hyperion LEDs on the same
+frame afterwards: mean saturation 0.79, 0 of 88 near-white. Raising contrast mostly added
+clipping. Drying the lens should lower the black floor further; re-tune after that.
