@@ -1,0 +1,122 @@
+From 25442904f1dd4f745e041a7d2d2dbdc0ca706ed9 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 02:13:35 -0600
+Subject: [PATCH 7/7] raptor: drop the USB webcam before reboot; force dwc2
+ soft connect
+
+K10raptor-webcam runs on reboot (rcK) and sysupgrade (stop_services):
+it stops the webcam and waits 2 s so the host sees the device leave
+before the SoC resets. A warm reboot under an attached host left this
+Wyze Cam v3 in the boot ROM's USB boot mode (a108:c309).
+
+Raptor patch 0005 makes S31raptor set DCTL.SftDiscon directly when
+jz-dwc2 ignores soft_connect.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+---
+ ...-sftdiscon-when-soft-connect-ignored.patch | 54 +++++++++++++++++++
+ .../thingino-raptor/files/K10raptor-webcam    | 16 ++++++
+ package/thingino-raptor/thingino-raptor.mk    |  2 +
+ 3 files changed, 72 insertions(+)
+ create mode 100644 package/thingino-raptor/0005-S31raptor-force-dctl-sftdiscon-when-soft-connect-ignored.patch
+ create mode 100644 package/thingino-raptor/files/K10raptor-webcam
+
+diff --git a/package/thingino-raptor/0005-S31raptor-force-dctl-sftdiscon-when-soft-connect-ignored.patch b/package/thingino-raptor/0005-S31raptor-force-dctl-sftdiscon-when-soft-connect-ignored.patch
+new file mode 100644
+index 0000000..791926f
+--- /dev/null
++++ b/package/thingino-raptor/0005-S31raptor-force-dctl-sftdiscon-when-soft-connect-ignored.patch
+@@ -0,0 +1,54 @@
++From bfb1642d27081e734bbdb71d07109e4d57db4a53 Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 5 Dec 2026 02:13:22 -0600
++Subject: [PATCH] S31raptor: force DCTL.SftDiscon when jz-dwc2 ignores
++ soft_connect
++
++On a Wyze Cam v3 (T31X) the gadget sometimes stayed soft-disconnected
++after webcam-stop/webcam-start: the dwc2 pullup bails on its plugin /
++lx_state bookkeeping, so writing soft_connect does nothing and the host
++never sees the device. Clearing DCTL bit 1 by hand reconnected at once.
++
++After writing soft_connect, read DCTL (jz-dwc2 base from /proc/iomem +
++0x804) and set or clear SftDiscon if it does not match. No-op where
++there is no jz-dwc2 or no devmem.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++Signed-off-by: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++---
++ config/S31raptor | 19 +++++++++++++++++++
++ 1 file changed, 19 insertions(+)
++
++diff --git a/config/S31raptor b/config/S31raptor
++index 3011dac..e64462e 100755
++--- a/config/S31raptor
+++++ b/config/S31raptor
++@@ -201,6 +201,25 @@ usb_netdev() {
++ dwc2_soft_connect() {
++ 	soft=$(find /sys/devices -name soft_connect -path "*/dwc2/*" 2>/dev/null | head -1)
++ 	[ -n "$soft" ] && echo "$1" >"$soft"
+++	dwc2_dctl_force "$1"
+++}
+++
+++# jz-dwc2 can ignore soft_connect, leaving DCTL.SftDiscon stale: set it directly.
+++PROC_IOMEM=/proc/iomem
+++dwc2_dctl_force() {
+++	command -v devmem >/dev/null 2>&1 || return 0
+++	base=$(sed -n 's/^ *\([0-9a-f]*\)-[0-9a-f]* : jz-dwc2$/\1/p' "$PROC_IOMEM" 2>/dev/null | head -1)
+++	[ -n "$base" ] || return 0
+++	reg=$(printf '0x%x' $((0x$base + 0x804)))
+++	dctl=$(devmem "$reg" 32) || return 0
+++	case "$1" in
+++		connect) want=$((dctl & ~2)) ;;
+++		disconnect) want=$((dctl | 2)) ;;
+++		*) return 0 ;;
+++	esac
+++	[ "$want" -eq $((dctl)) ] && return 0
+++	devmem "$reg" 32 "$want"
+++	logger -t raptor "dwc2: soft_connect $1 ignored, set DCTL $dctl -> $(printf '0x%08x' "$want")"
++ }
++ 
++ webcam_up() {
++-- 
++2.54.0.windows.1
++
+diff --git a/package/thingino-raptor/files/K10raptor-webcam b/package/thingino-raptor/files/K10raptor-webcam
+new file mode 100644
+index 0000000..260e343
+--- /dev/null
++++ b/package/thingino-raptor/files/K10raptor-webcam
+@@ -0,0 +1,16 @@
++#!/bin/sh
++# Drop the USB webcam off the bus before reboot or sysupgrade: a reset under
++# a host still holding the link can leave the T31 boot ROM in USB boot mode.
++
++case "$1" in
++	stop)
++		grep -q '^g_webcam ' /proc/modules 2>/dev/null || exit 0
++		/etc/init.d/S31raptor webcam-stop
++		sleep 2
++		;;
++	start | "") ;;
++	*)
++		echo "Usage: $0 {start|stop}"
++		exit 1
++		;;
++esac
+diff --git a/package/thingino-raptor/thingino-raptor.mk b/package/thingino-raptor/thingino-raptor.mk
+index 768e40f..3db2a1c 100644
+--- a/package/thingino-raptor/thingino-raptor.mk
++++ b/package/thingino-raptor/thingino-raptor.mk
+@@ -218,6 +218,8 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
+ 		$(TARGET_DIR)/var/www/config-privacy.html
+ 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/privacy-screen.js \
+ 		$(TARGET_DIR)/var/www/a/privacy-screen.js
++	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/K10raptor-webcam \
++		$(TARGET_DIR)/etc/init.d/K10raptor-webcam
+ 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S33raptor-privacy \
+ 		$(TARGET_DIR)/etc/init.d/S33raptor-privacy
+ 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-image.html \
+-- 
+2.54.0.windows.1
+

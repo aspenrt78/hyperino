@@ -63,11 +63,20 @@ host (`/root/thingino-dfu/`) to read or write the flash over USB.
 
 The server's port behind its ASMedia hub (3-9.3) never enumerates the camera; port 3-4 works.
 
-**Open: the gadget sometimes stays soft-disconnected after `webcam-stop`/`webcam-start`.** DCTL
-(0x13500804) keeps SftDiscon=1 because the dwc2 driver ignores `soft_connect` (its pullup bails
-on its plugin/lx_state bookkeeping). Clearing the bit by hand (`devmem 0x13500804 32 0x8000`)
-reconnects at once. Planned fix: S31raptor checks DCTL after connecting and clears it if needed.
-It goes in the same build as the warm-reboot fix.
+**Fixed (thingino `2544290`, flashed 2026-12-05): the gadget sometimes stayed soft-disconnected
+after `webcam-stop`/`webcam-start`.** DCTL (0x13500804) kept SftDiscon=1 because the dwc2 driver
+ignores `soft_connect` (its pullup bails on its plugin/lx_state bookkeeping). S31raptor now reads
+DCTL after writing `soft_connect` and sets or clears the bit itself (Raptor patch 0005). Script
+tests 46/46. On the camera, a dry run with writes stubbed left a correct DCTL alone and proposed
+the right correction for a mismatch. The original intermittent failure has not been reproduced on
+the new build yet.
+
+**Warm-reboot mitigation in the same build:** `K10raptor-webcam` stops the webcam and waits 2 s
+on reboot (rcK) and sysupgrade (stop_services). The flash itself ran under the *old* firmware's
+sysupgrade, yet both warm reboots (post-flash and config-restore) booted from flash normally,
+so the hazard is intermittent and the fix is not proven by this. After the flash: MJPEG
+640×360 at 29.9 fps to production Hyperion, 0 bad frames, 0 USB errors, and the host kick fired
+by itself.
 
 ## Production Hyperion (LXC 159), 2026-12-05
 
