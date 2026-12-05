@@ -300,3 +300,9 @@ reading"). It does not restart the grabber by itself. Toggling the V4L component
 Forcing a dark picture for 18 s did not reproduce it. Candidate mitigation: a watchdog that
 toggles V4L when the component is enabled but rwc is not streaming. Note that the grabber
 keeps reading through a normal "Signal lost".
+
+**Dark greens on the LEDs (2026-12-05):** on a daylight field the camera feed was a fair mid
+green but the LEDs were very dark green. Hyperion gamma 2.2 (all channels) maps 40 % → 13 %.
+WLED applies no gamma in realtime mode (`if.live.no-gc = true`), so there is no double gamma.
+Hyperion gamma set to **1.6** on R/G/B (40 % → 23 %). Previous colour block in
+`backups/hyperion/color-before-gamma.json`.
