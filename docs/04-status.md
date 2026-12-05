@@ -261,3 +261,8 @@ paleness is the video's own white-hot cores.
 At 2.5 ms the user confirmed the white wash is gone but the LEDs are too dim, so Hyperion
 `brightnessGain` went 1.0 → 1.5 (previous colour block in
 `backups/hyperion/color-before-gain.json`). Camera exposure stays at 2.5 ms.
+The user meant the video feed, not the LEDs: `brightnessGain` reverted to 1.0, and exposure set
+to **`ae_it = 100` (2.8 ms)**, between 3.1 ms (slightly pale highlights) and 2.5 ms (too dark).
+The darker feed is mostly the ISP brightness offset (128 → 105, which removes the haze but
+lowers mid-tones too), not exposure. The proper tool is an ISP gamma/tone curve that lifts
+mid-tones and leaves black and highlights alone (Phase 3 gamma control, not built yet).
