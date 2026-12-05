@@ -345,3 +345,7 @@ Fix (raptor `a8a546d`, thingino patch 0008, `dc4cc12`): on a host timeout rwc ke
 stops the stream, and the 2 s refresh restarts it until the host takes buffers again ("host
 reading again"); logged once per stall. A new PROBE, STREAMOFF or disconnect still ends the
 session. Compiled; the stall itself cannot be reproduced on demand.
+Flashed 2026-12-05 17:32 (user approved, image sha256 `80b499cc…1eb3`); both warm reboots
+booted from flash, raptor.conf unchanged (md5 match with `backups/raptor.conf.20261205-pre-0008`).
+HW check: V4L off 10 s → rwc logged one `host stopped reading; restarting the stream until it
+does` and retried quietly; V4L on → new PROBE/COMMIT, streaming at once, Hyperion active.
