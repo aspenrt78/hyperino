@@ -124,6 +124,42 @@ day` (saved). Auto-exposure is also wrong for this use: it brightens dark scenes
 not dim with the picture. Fixed, calibrated exposure is the main Phase 3 item. The sweep's
 numbers were dominated by the TV content changing and are not usable.
 
+## Fixed exposure and white balance (thingino `2eef59d`, HW 2026-12-05)
+
+New: raptor-hal patch 0001 (`isp_get/set_ae_manual` over T31 Get/SetAeAttr) and Raptor patch
+0006 (`rvd get-ae-manual`, `rvd set-ae-manual`, and `[image] ae_it/ae_again/ae_dgain/ae_ispdgain`
+plus `wb_mode/wb_r/wb_b` applied at startup). Unit tests 569/569. Cross-build clean.
+
+Measured on the camera:
+- Units: `it` is sensor lines, about 28 µs per line (194 lines = 5432 µs). Gains read 1024 = 1×.
+- Manual integration time works. **Manual gains do not:** with the manual flag set, AE kept
+  moving analog and ISP gain (readback 2352–6640 with 1024 requested). Gains are pinned with
+  `max_again = 0` / `max_dgain = 0` instead, which holds total gain at 1× (256).
+- In auto, over 90 s of TV, AE ranged 4.2–32.8 ms and 1–2.3× gain. AWB swung r 291–661,
+  b 326–762.
+- A clip metric of max(R,G,B) ≥ 250 is wrong for this: saturated colours (a blue umbrella) hit
+  255 on one channel only. Use all three channels ≥ 245 for blown whites and luma for peaks.
+- Applied and saved on the camera: `ae_it = 200` (5.6 ms), `max_again = 0`, `max_dgain = 0`,
+  `wb_mode = manual`, `wb_r = 492`, `wb_b = 412` (median AWB over the 90 s). 40 s of TV at
+  this setting: luma peak max 214, 0 % blown. At 8.3 ms a bright sky scene blew 1.7 %. Verified
+  across `rvd restart`: both "fixed exposure" and "fixed white balance" are logged and applied.
+- **Glare:** the darkest part of the TV area (a black bar) read 73/255 with the cove lit blue.
+  The LED strip is in the top corners of the frame, shining into the lens. Blacks come out grey,
+  so the LEDs never go fully dark. Needs a lens hood/shade or a black-level offset (Phase 7).
+- 5.6 ms is not a whole 120 Hz period. If the TV backlight uses PWM, banding or beat may show.
+  Not measured yet.
+- WB is the scene median, not a white reference. Calibrate against a white/grey test pattern
+  in Phase 7.
+
+**Warm-reboot hazard: the USB-drop theory is probably wrong.** On this flash the first boot was
+fine, but the config-restore `reboot` (S37cfg-autorestore, which runs rcK and so K10) landed in
+boot-ROM USB mode again. `thingino-dfu -b --reboot` (bootstrap U-Boot over USB, then reset) then
+booted from flash normally *with the host attached*. A reset under an attached host is
+therefore not enough to cause it. New theory: the Linux reboot path leaves the SPI flash in a
+state (for example 4-byte or QPI mode) that the boot ROM cannot read, so it falls back to USB
+boot. Remote recovery without a replug: `thingino-dfu -b --reboot` on the Proxmox host
+(`/root/thingino-dfu/thingino-dfu-linux-x86_64/`).
+
 ## Not done yet
 
 - Phase 2 leftovers: physical replug on Linux, host suspend, option to drop the ACM/NCM
