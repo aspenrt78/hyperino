@@ -365,3 +365,25 @@ HW (flashed 19:13, user approved): set-rect live at 30 fps with no USB interrupt
 host stall; degenerate corners refused; CGI GET/POST over HTTPS with the API key; plain form
 POST → 415; Save rewrote only changed keys. The `623197e` CGI/JS fix was copied onto the
 camera's /var/www for this test and is in the next build. Not yet tried: dragging in a browser.
+
+## Phase 7: colour calibration wizard (thingino `f502079`, raptor patch 0010; built, not yet on HW)
+
+**Hyperion decodes the camera's YUYV as limited range** (measured: camera rect ring vs Hyperion
+imagestream on live content, `Y_hyp ≈ 1.14 Y_cam − 15`, three trials; BT.601 limited is
+1.164 / −18.6). The raw full-range view therefore loses everything below ~16 and clips above
+~235. A calibrated view is encoded limited range so Hyperion decodes the intended colours.
+
+rvd `rect-cal` (`rvd_rect_cal.c`, unit tested): calibration file `/etc/raptor-rect.cal` applied
+to the 160x90 view only: black and gain grids 16x9 (black level + flat field), per-channel tone
+LUTs to linear light, 3x3 colour matrix, output gamma and range. Integer path. `load [path]`
+(another path is a trial; `[rect] cal` keeps naming what a restart loads), `on`, `off`, `status`.
+
+Wizard (`/streamer-hyperion-cal.html`, maths in `/a/hyperion-cal.js`): exposure so white does not
+clip → 22 patterns → fit (TV gamma estimated by best colour fit) → trial live → verify through the
+corrected view decoded as Hyperion does → save / compare / discard. Patterns by pattern screen
+(`/hyperion-pattern.html`, synced with acks) or by hand (slideshow `?manual=1`, downloadable PNGs).
+
+Simulated-camera test (vignetting 30 %, tint, crosstalk, black floor, TV gamma 2.4, noise):
+JS-predicted mean error 70.5 → 0.4 code values (gamma found 2.45); the C apply decoded as Hyperion:
+mean 1.8, worst 5; edge-band brightness spread on grey 12 → 3. Unit tests 587/587. CGI endpoints
+checked against fake raptorctl/ringdump (a rejected trial no longer replaces the accepted one).
