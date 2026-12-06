@@ -2,35 +2,116 @@
 
 # Hyperino
 
-Turn a cheap Wi-Fi camera into a USB webcam that films your TV and feeds
-[Hyperion](https://github.com/hyperion-project/hyperion.ng), so your LEDs follow whatever is on the
-screen: any HDMI source, any streaming app, no capture card.
+**Turn a $30 Wi-Fi camera into the eyes of your ambient lighting.**
 
-Built on [Thingino](https://github.com/themactep/thingino-firmware) firmware and its
-[Raptor](https://github.com/gtxaspec/raptor) streamer. First target: **Wyze Cam v3** (T31X, GC2053).
+Hyperino turns a Thingino-flashed security camera into a USB webcam that watches your TV and feeds
+[Hyperion](https://github.com/hyperion-project/hyperion.ng). Your LEDs follow whatever is on the screen:
+any HDMI source, the TV's own apps, Dolby Vision, consoles. No HDMI capture card, no HDCP problems,
+no app lock-in.
 
-> **Work in progress.** This repository is the lab notebook: plans, hardware results and the patch
-> series against Thingino. The aim is to upstream the code so any Thingino camera can do this.
+It goes further than a plain webcam: the camera **straightens the TV itself**. You mount it wherever it
+fits (on the ceiling, off to the side), drag four corners onto the screen in a web page, and Hyperion
+receives a clean, upright picture of just the screen.
 
-## What it does
+> [!WARNING]
+> **Work in progress.** It runs every day on one Wyze Cam v3 driving a 65" TV and 88 WLED LEDs, but
+> there is no release yet: you build the firmware from the patches here. Expect rough edges and read
+> [Status](#status) before flashing anything.
 
-- **USB webcam (UVC)** while the camera keeps Wi-Fi and its web UI.
-- **Straightened TV view:** lens and perspective correction to a 160x90 image of just the screen,
-  so Hyperion needs no cropping.
-- **Fixed exposure and white balance** for filming a screen.
-- **Webcam / Hyperion page** on the camera: drag the four TV corners, live picture settings, status.
-- **Colour calibration wizard:** shows test patterns on the TV, measures them, and corrects black
-  level, uneven brightness, tone and colour so each colour on screen reaches Hyperion as itself.
+## How it works
 
-## Layout
+```text
+ TV ──light──▶ camera (Thingino + Raptor)                       ─USB─▶ Hyperion ──▶ LEDs (WLED, …)
+               ├─ fixed exposure and white balance
+               ├─ lens + perspective correction → 160×90 view of only the screen
+               ├─ colour calibration (black level, edge brightness, tone, colour)
+               └─ USB webcam (UVC), while Wi-Fi and the web UI keep running
+```
 
-| Path | Contents |
+Everything happens on the camera's own chip, so the host sees an ordinary USB webcam. Hyperion needs
+no plugins: set its video input to the camera and you are done.
+
+## Features
+
+| | |
 |---|---|
-| `docs/` | Audit and plan, flashing and recovery, hardware test results, current status |
-| `patches/thingino-firmware/` | The patch series against Thingino (includes the Raptor patches) |
-| `art/` | Logo and banners |
+| **USB webcam (UVC)** | MJPEG, H.264 and raw YUYV modes; the camera stays on Wi-Fi with its web UI. |
+| **Straightened TV view** | Lens (barrel) correction plus perspective correction to an upright 160×90 image of just the screen. No cropping or LED-zone fudging in Hyperion. |
+| **Fixed exposure** | Locked exposure, gain and white balance, so dark scenes stay dark and bright scenes don't pump. |
+| **Webcam / Hyperion page** | In the camera's web UI: drag the TV corners on a live picture, adjust the lens correction, set exposure and colour, and see the USB status. Changes apply live. |
+| **Calibration wizard** | Shows test patterns on the TV (cast from Chrome, open in the TV's browser, or from a USB stick), measures them, and corrects black level, uneven brightness and tone. Still being tuned for TVs that dim large bright pictures. |
+| **Self-healing USB** | If the host stalls, the camera keeps the session and resumes on its own instead of going dark. |
+
+## Hardware
+
+| Camera | Status |
+|---|---|
+| Wyze Cam v3, T31X + RTL8189FTV Wi-Fi | ✅ Working, tested daily |
+| Wyze Cam v3, T31X or T31AL + ATBM6031 Wi-Fi | 🧪 Firmware builds, not yet tested on hardware |
+| Wyze Cam v3, T31X + RT5370 Wi-Fi | ❌ Its Wi-Fi is a USB chip, so it cannot be a USB webcam and keep Wi-Fi |
+| Wyze Cam v4 | ❌ Secure boot; Thingino cannot run on it |
+| Other Thingino cameras | 🎯 The goal. The camera-side code is generic; each model needs a USB device port and a build profile. |
+
+You also need:
+
+- A **data-capable** micro-USB cable. The cable in the Wyze box carries power only.
+- A Linux machine running [Hyperion.ng](https://github.com/hyperion-project/hyperion.ng) 2.x close to the
+  TV. A plain USB 2.0 cable is reliable up to about 5 m; use an active extension beyond that.
+- LEDs that Hyperion drives. Development uses [WLED](https://kno.wled.ge) over DDP.
+
+## Getting started
+
+There is no prebuilt image yet. In short:
+
+1. **Install upstream Thingino** on the camera with Thingino's own installer, and back up the stock
+   firmware first. See [docs/02-flashing-and-recovery.md](docs/02-flashing-and-recovery.md).
+2. **Identify your board revision** (main chip and Wi-Fi chip) as described there, and pick the matching
+   `*_uvc` camera profile.
+3. **Build Thingino with the patch series** in [`patches/thingino-firmware/`](patches/thingino-firmware/)
+   applied, using that profile (`GROUP=exp`).
+4. **Flash it** with `sysupgrade -B` (keeps your settings). Have the recovery steps in the flashing guide
+   at hand.
+5. **Plug the camera into the Hyperion machine** with the data cable, mount it with a clear view of the
+   TV, and open **Streamer › Webcam / Hyperion** in the camera's web UI to set the corners.
+6. **In Hyperion**, choose the camera as the V4L2 video input with **YUYV 160×90**, cropping 0, then lay
+   your LEDs along the image edges.
+
+## Tips
+
+- **Turn off the TV's dynamic picture features:** Dynamic Contrast, energy saving, light sensors. They
+  change the picture's brightness on their own, and the LEDs follow those changes.
+- **Hyperion decodes YUYV as limited range (16–235).** The calibrated output is encoded for that; the
+  uncalibrated view loses its darkest and brightest shades.
+- **Signal detection** in Hyperion's video input turns the LEDs off when the TV is off.
+- **Glossy screens reflect lamps.** Keep bright lights out of the camera's view of the screen.
 
 ## Status
 
-See [docs/04-status.md](docs/04-status.md). Every result there is labelled compiled, simulated,
-unit-tested or hardware-verified.
+Detailed lab notes, every result labelled *compiled*, *simulated*, *unit-tested* or *hardware-verified*:
+[docs/04-status.md](docs/04-status.md). Highlights:
+
+- ✅ USB webcam, 30 fps, 10-minute load test with zero errors; about 150 ms camera-to-LED latency (about
+  220 ms with Hyperion's smoothing).
+- ✅ Straightened view at 30 fps; lens correction matches a reference implementation to 0.02 px.
+- ✅ Recovery from host USB stalls (an overnight outage found and fixed).
+- 🧪 Colour calibration: the engine is verified on hardware; the full wizard is still being tuned against
+  real TVs, which behave less ideally than test patterns assume.
+- ⚠️ A warm reboot occasionally lands the camera in its boot-ROM USB mode; recovery without unplugging
+  is documented.
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| [`docs/`](docs/) | Audit and plan, flashing and recovery, hardware tests, status |
+| [`patches/thingino-firmware/`](patches/thingino-firmware/) | The patch series against Thingino (it carries the Raptor patches) |
+| [`art/`](art/) | Logo and banners |
+
+The code is meant to go upstream into [Thingino](https://github.com/themactep/thingino-firmware) and
+[Raptor](https://github.com/gtxaspec/raptor) so that any Thingino camera with a USB port can do this.
+
+## Credits
+
+Built on the work of [Thingino](https://github.com/themactep/thingino-firmware) (open firmware for Ingenic
+cameras), [Raptor](https://github.com/gtxaspec/raptor) (its streaming stack) and
+[Hyperion.ng](https://github.com/hyperion-project/hyperion.ng).

@@ -312,7 +312,7 @@ V4L input dropped at 07:02:47, Hyperion paused ("No source left → switch LED-D
 the WLED REST call handed WLED back its own state (orange 255/160/0, live false). Toggling V4L
 back on restored the input, but **the LEDDEVICE component stayed disabled**: Hyperion computed
 correct colours and sent nothing, so WLED showed orange. Enabling LEDDEVICE fixed it at once
-(WLED live: DDP from the Hyperion host). `componentstate` needs no auth on the HTTP JSON-RPC.
+(WLED live: DDP from the Hyperion container). `componentstate` needs no auth on the HTTP JSON-RPC.
 `/usr/local/sbin/wyzecam-hyperion-kick` on the host now also switches LEDDEVICE on after the V4L
 restart (backup `/root/wyzecam-hyperion-kick.bak`). The tone and gamma feedback in this window
 was judged from the web preview, not the room.

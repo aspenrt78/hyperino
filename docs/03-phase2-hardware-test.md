@@ -4,7 +4,7 @@ Run this once an experimental image is on the camera (see `02-flashing-and-recov
 the foundation every later phase depends on. Record results in §6; nothing beyond Phase 2 should be
 built on an assumption this gate disproves.
 
-The host is the Proxmox server. Plug the camera into it with a **data** cable. The
+The host is the Proxmox server that runs Hyperion. Plug the camera into it with a **data** cable. The
 test runs inside the build container (LXC 160), not on the hypervisor and not in the production
 Hyperion container. Once the camera is plugged in, LXC 160 gets the `/dev/video*` device passed
 through, and that only touches LXC 160's config.
