@@ -1,0 +1,1285 @@
+From a2b20a97418df15ff0a8dc0e4aad2caf62e13ea5 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 18:53:24 -0600
+Subject: [PATCH 11/11] raptor: Webcam / Hyperion page; live [rect] geometry
+
+New Streamer > Webcam / Hyperion page: drag the four TV corners on a
+camera picture and set the lens correction, with a preview of the
+straightened view computed in the browser with the camera's own maths
+(the JS port matches rvd's table to 0.002 px). Exposure, brightness,
+saturation, tone (DRC) and white balance apply live. Save writes them to
+/etc/raptor.conf. Shows the USB host state, delivered fps and host stalls.
+
+json-hyperion.cgi: GET status; POST rect/image/save, validated, and only
+with an X-Requested-With header so a cross-site form cannot drive it.
+Raptor patch 0009 adds rvd get-rect/set-rect, so corner changes apply
+without restarting the streamer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../0009-rvd-live-rect-geometry.patch         | 457 ++++++++++++++++++
+ .../thingino-raptor/files/raptor.webui.json   |   6 +
+ .../files/www/a/hyperion-geom.js              | 143 ++++++
+ .../thingino-raptor/files/www/a/hyperion.js   | 337 +++++++++++++
+ .../files/www/streamer-hyperion.html          |  90 ++++
+ .../files/www/x/json-hyperion.cgi             | 145 ++++++
+ package/thingino-raptor/thingino-raptor.mk    |   8 +
+ 7 files changed, 1186 insertions(+)
+ create mode 100644 package/thingino-raptor/0009-rvd-live-rect-geometry.patch
+ create mode 100644 package/thingino-raptor/files/www/a/hyperion-geom.js
+ create mode 100644 package/thingino-raptor/files/www/a/hyperion.js
+ create mode 100644 package/thingino-raptor/files/www/streamer-hyperion.html
+ create mode 100644 package/thingino-raptor/files/www/x/json-hyperion.cgi
+
+diff --git a/package/thingino-raptor/0009-rvd-live-rect-geometry.patch b/package/thingino-raptor/0009-rvd-live-rect-geometry.patch
+new file mode 100644
+index 0000000..d47cbc2
+--- /dev/null
++++ b/package/thingino-raptor/0009-rvd-live-rect-geometry.patch
+@@ -0,0 +1,457 @@
++From 6b6e5f481573d75d51416861129555bc238f63ff Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 5 Dec 2026 18:47:54 -0600
++Subject: [PATCH] rvd: live [rect] geometry (get-rect, set-rect)
++
++set-rect <lens_k> <tl> <tr> <br> <bl> builds the new table on the control
++thread and hands it to the rect thread, which swaps it in between frames;
++a geometry that gives no usable mapping is refused and the old view stays.
++The running config is updated, so config save keeps it. get-rect reports
++the geometry, output size, source stream and frame count. For a web
++corner editor that updates the LEDs as the corners move.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ raptorctl/raptorctl_dispatch.c |   7 +++
++ raptorctl/raptorctl_help.c     |   2 +
++ rvd/rvd.h                      |  11 ++++
++ rvd/rvd_ctrl.c                 |  54 +++++++++++++++++
++ rvd/rvd_rect.c                 | 101 +++++++++++++++++++++++++++++--
++ tests/test_ctrl.c              | 106 +++++++++++++++++++++++++++++++++
++ 6 files changed, 276 insertions(+), 5 deletions(-)
++
++diff --git a/raptorctl/raptorctl_dispatch.c b/raptorctl/raptorctl_dispatch.c
++index ef4bc89..2862b90 100644
++--- a/raptorctl/raptorctl_dispatch.c
+++++ b/raptorctl/raptorctl_dispatch.c
++@@ -117,6 +117,9 @@ static const struct cmd_arg args_rc_mode[] = {
++ static const struct cmd_arg args_wb[] = {
++ 	{"mode", A_STR}, {"r_gain", A_INT}, {"b_gain", A_INT}, {"g_gain", A_INT}, {NULL, A_END}};
++ 
+++static const struct cmd_arg args_rect[] = {
+++	{"lens_k", A_STR}, {"tl", A_STR}, {"tr", A_STR}, {"br", A_STR}, {"bl", A_STR}, {NULL, A_END}};
+++
++ static const struct cmd_arg args_ae_manual[] = {
++ 	{"control", A_STR}, {"value", A_STR}, {NULL, A_END}};
++ 
++@@ -277,6 +280,10 @@ static const struct cmd_def cmd_table[] = {
++ 	{"get-ae-manual", NULL, 0, args_none},
++ 	{"set-ae-manual", NULL, 1, args_ae_manual},
++ 
+++	/* [rect] geometry */
+++	{"get-rect", NULL, 0, args_none},
+++	{"set-rect", NULL, 5, args_rect},
+++
++ 	/* Sentinel */
++ 	{NULL, NULL, 0, NULL},
++ };
++diff --git a/raptorctl/raptorctl_help.c b/raptorctl/raptorctl_help.c
++index 79698c8..2b23136 100644
++--- a/raptorctl/raptorctl_help.c
+++++ b/raptorctl/raptorctl_help.c
++@@ -85,6 +85,8 @@ const struct help_entry help_entries[] = {
++ 	{"rvd", "set-ae-comp <val>                   AE compensation"},
++ 	{"rvd", "get-ae-manual                       Show manual AE state (SoC units, T31)"},
++ 	{"rvd", "set-ae-manual <ctl> [val]           it|again|dgain|ispdgain <n|auto>, freeze <on|off>, auto"},
+++	{"rvd", "get-rect                            Show [rect] lens_k and corners"},
+++	{"rvd", "set-rect <k> <tl> <tr> <br> <bl>    Live [rect] geometry; corners x,y in 0..1"},
++ 	{"rvd", "set-max-again <val>                 Max analog gain"},
++ 	{"rvd", "set-max-dgain <val>                 Max digital gain"},
++ 	{"rvd", "set-dpc <val>                       Dead pixel correction (0-255)"},
++diff --git a/rvd/rvd.h b/rvd/rvd.h
++index ce2fb4a..d6ea8b9 100644
++--- a/rvd/rvd.h
+++++ b/rvd/rvd.h
++@@ -296,6 +296,17 @@ bool rvd_ivs_owns_fs(rvd_state_t *st, int fs_chn);
++ int rvd_rect_start(rvd_state_t *st);
++ void rvd_rect_stop(rvd_state_t *st);
++ bool rvd_rect_owns_fs(rvd_state_t *st, int fs_chn);
+++/* Live geometry: k and four corners (tl, tr, br, bl) as fractions of the
+++ * source frame. get: -1 when [rect] is not running. set: builds the new
+++ * table first and only swaps it in when it is usable; it also updates the
+++ * running config so `config save` keeps it. 0, or -1 with a reason. */
+++struct rvd_rect_info {
+++	double k, corner[4][2];
+++	int width, height, stream;
+++	uint32_t frames;
+++};
+++int rvd_rect_get(rvd_state_t *st, struct rvd_rect_info *out);
+++int rvd_rect_set(rvd_state_t *st, double k, const double corner[4][2], const char **why);
++ int rvd_ivs_grab_raw(rvd_state_t *st, uint8_t *buf, size_t cap, uint32_t *size, uint32_t *w,
++ 		     uint32_t *h, int timeout_ms);
++ 
++diff --git a/rvd/rvd_ctrl.c b/rvd/rvd_ctrl.c
++index 2a10a8b..8edda2c 100644
++--- a/rvd/rvd_ctrl.c
+++++ b/rvd/rvd_ctrl.c
++@@ -19,6 +19,7 @@
++ #include <sys/stat.h>
++ 
++ #include "rvd.h"
+++#include "rvd_rect_map.h"
++ 
++ /* White balance mode name lookup */
++ static const struct {
++@@ -2665,6 +2666,57 @@ static int handle_pipeline_cmd(const char *cmd, const char *cmd_json, rvd_state_
++ 	return 0;
++ }
++ 
+++/* ── [rect] geometry ── */
+++
+++static int handle_rect_cmd(const char *cmd, const char *cmd_json, rvd_state_t *st, char *resp,
+++			   int resp_size)
+++{
+++	static const char *const keys[4] = {"tl", "tr", "br", "bl"};
+++
+++	if (strcmp(cmd, "get-rect") == 0) {
+++		struct rvd_rect_info in;
+++		if (rvd_rect_get(st, &in) != 0)
+++			return rss_ctrl_resp_error(resp, resp_size, "[rect] is not running");
+++		cJSON *r = cJSON_CreateObject();
+++		cJSON_AddStringToObject(r, "status", "ok");
+++		cJSON_AddNumberToObject(r, "lens_k", in.k);
+++		for (int i = 0; i < 4; i++) {
+++			cJSON *p = cJSON_AddArrayToObject(r, keys[i]);
+++			cJSON_AddItemToArray(p, cJSON_CreateNumber(in.corner[i][0]));
+++			cJSON_AddItemToArray(p, cJSON_CreateNumber(in.corner[i][1]));
+++		}
+++		cJSON_AddNumberToObject(r, "width", in.width);
+++		cJSON_AddNumberToObject(r, "height", in.height);
+++		cJSON_AddNumberToObject(r, "stream", in.stream);
+++		cJSON_AddNumberToObject(r, "frames", (double)in.frames);
+++		return rss_ctrl_resp_json(resp, resp_size, r);
+++	}
+++
+++	/* set-rect <lens_k> <tl> <tr> <br> <bl>, each corner "x,y" in 0..1 */
+++	if (strcmp(cmd, "set-rect") == 0) {
+++		char buf[48];
+++		double k, corner[4][2];
+++		char *end;
+++		if (rss_json_get_str(cmd_json, "lens_k", buf, sizeof(buf)) != 0)
+++			return rss_ctrl_resp_error(resp, resp_size, "need lens_k tl tr br bl");
+++		k = strtod(buf, &end);
+++		if (end == buf || *end != '\0')
+++			return rss_ctrl_resp_error(resp, resp_size, "lens_k is not a number");
+++		for (int i = 0; i < 4; i++) {
+++			if (rss_json_get_str(cmd_json, keys[i], buf, sizeof(buf)) != 0 ||
+++			    rvd_rect_parse_point(buf, corner[i]) != 0)
+++				return rss_ctrl_resp_error(resp, resp_size,
+++							   "corners: x,y with both in 0..1");
+++		}
+++		const char *why = "";
+++		if (rvd_rect_set(st, k, corner, &why) != 0)
+++			return rss_ctrl_resp_error(resp, resp_size, why);
+++		return rss_ctrl_resp_ok(resp, resp_size);
+++	}
+++
+++	return 0;
+++}
+++
++ /* ── Config and status commands ── */
++ 
++ static int handle_config_cmd(const char *cmd, const char *cmd_json, rvd_state_t *st, char *resp,
++@@ -2820,6 +2872,8 @@ int rvd_ctrl_handler(const char *cmd_json, char *resp_buf, int resp_buf_size, vo
++ 		return len;
++ 	if ((len = handle_pipeline_cmd(cmd, cmd_json, st, resp_buf, resp_buf_size)) > 0)
++ 		return len;
+++	if ((len = handle_rect_cmd(cmd, cmd_json, st, resp_buf, resp_buf_size)) > 0)
+++		return len;
++ 	if ((len = handle_config_cmd(cmd, cmd_json, st, resp_buf, resp_buf_size)) > 0)
++ 		return len;
++ 
++diff --git a/rvd/rvd_rect.c b/rvd/rvd_rect.c
++index a2456e4..fddb2d7 100644
++--- a/rvd/rvd_rect.c
+++++ b/rvd/rvd_rect.c
++@@ -13,6 +13,7 @@
++  */
++ 
++ #include <errno.h>
+++#include <stdio.h>
++ #include <stdlib.h>
++ #include <string.h>
++ #include <unistd.h>
++@@ -36,7 +37,14 @@ typedef struct {
++ 	rvd_rect_map_t map;
++ 	rss_ring_t *ring;
++ 	uint8_t *out;
++-	uint32_t frames, size_skips;
+++	_Atomic uint32_t frames;
+++	uint32_t size_skips;
+++	/* set-rect: geom is read by the thread and written by the control
+++	 * thread under lock; a table built by set-rect waits in pending until
+++	 * the thread swaps it in between frames */
+++	pthread_mutex_t lock;
+++	rvd_rect_map_t pending;
+++	bool has_pending;
++ } rvd_rect_t;
++ 
++ static int parse_geom(rss_config_t *cfg, rvd_rect_geom_t *g)
++@@ -88,10 +96,25 @@ static void *rect_thread(void *arg)
++ 			usleep(20000);
++ 			continue;
++ 		}
+++		pthread_mutex_lock(&r->lock);
+++		if (r->has_pending) {
+++			rvd_rect_map_t old = r->map;
+++			r->map = r->pending;
+++			memset(&r->pending, 0, sizeof(r->pending));
+++			r->has_pending = false;
+++			pthread_mutex_unlock(&r->lock);
+++			rvd_rect_map_free(&old);
+++			RSS_INFO("rect: new geometry in use");
+++		} else {
+++			pthread_mutex_unlock(&r->lock);
+++		}
++ 		if (info.width != r->map.sw || info.height != r->map.sh) {
+++			rvd_rect_geom_t g;
+++			pthread_mutex_lock(&r->lock);
+++			g = r->geom;
+++			pthread_mutex_unlock(&r->lock);
++ 			rvd_rect_map_free(&r->map);
++-			if (rvd_rect_map_build(&r->map, &r->geom, info.width, info.height, r->ow, r->oh) !=
++-			    0) {
+++			if (rvd_rect_map_build(&r->map, &g, info.width, info.height, r->ow, r->oh) != 0) {
++ 				RSS_HAL_CALL(st->ops, fs_release_frame, st->hal_ctx, r->fs_chn, frame);
++ 				RSS_ERROR("rect: cannot build the map for %ux%u", info.width, info.height);
++ 				break;
++@@ -107,7 +130,7 @@ static void *rect_thread(void *arg)
++ 		RSS_HAL_CALL(st->ops, fs_release_frame, st->hal_ctx, r->fs_chn, frame);
++ 
++ 		rss_ring_publish(r->ring, r->out, (uint32_t)r->ow * r->oh * 2, ts, 0, 1, RSS_SRC_SEQ_NONE);
++-		r->frames++;
+++		atomic_fetch_add(&r->frames, 1);
++ 		if (rvd_ivs_owns_fs(st, r->fs_chn)) {
++ 			RSS_ERROR("rect: JZDL took fs_chn %d; stopping", r->fs_chn);
++ 			break;
++@@ -115,7 +138,7 @@ static void *rect_thread(void *arg)
++ 	}
++ 
++ 	RSS_HAL_CALL(st->ops, fs_set_frame_depth, st->hal_ctx, r->fs_chn, 0);
++-	RSS_INFO("rect: thread exiting after %u frames (%d fps source)", r->frames, fps);
+++	RSS_INFO("rect: thread exiting after %u frames (%d fps source)", atomic_load(&r->frames), fps);
++ 	return NULL;
++ }
++ 
++@@ -129,6 +152,7 @@ int rvd_rect_start(rvd_state_t *st)
++ 	if (!r)
++ 		return -1;
++ 	r->st = st;
+++	pthread_mutex_init(&r->lock, NULL);
++ 	r->stream = rss_config_get_int(cfg, "rect", "stream", 1);
++ 	r->ow = rss_config_get_int(cfg, "rect", "width", 160);
++ 	r->oh = rss_config_get_int(cfg, "rect", "height", 90);
++@@ -185,6 +209,7 @@ fail:
++ 		rss_ring_destroy(r->ring);
++ 	free(r->out);
++ 	rvd_rect_map_free(&r->map);
+++	pthread_mutex_destroy(&r->lock);
++ 	free(r);
++ 	return -1;
++ }
++@@ -199,6 +224,8 @@ void rvd_rect_stop(rvd_state_t *st)
++ 	rss_ring_destroy(r->ring);
++ 	free(r->out);
++ 	rvd_rect_map_free(&r->map);
+++	rvd_rect_map_free(&r->pending);
+++	pthread_mutex_destroy(&r->lock);
++ 	free(r);
++ 	st->rect = NULL;
++ }
++@@ -208,3 +235,67 @@ bool rvd_rect_owns_fs(rvd_state_t *st, int fs_chn)
++ 	rvd_rect_t *r = st->rect;
++ 	return r && r->fs_chn == fs_chn;
++ }
+++
+++int rvd_rect_get(rvd_state_t *st, struct rvd_rect_info *out)
+++{
+++	rvd_rect_t *r = st->rect;
+++	if (!r)
+++		return -1;
+++	pthread_mutex_lock(&r->lock);
+++	out->k = r->geom.k;
+++	memcpy(out->corner, r->geom.corner, sizeof(out->corner));
+++	pthread_mutex_unlock(&r->lock);
+++	out->width = r->ow;
+++	out->height = r->oh;
+++	out->stream = r->stream;
+++	out->frames = atomic_load(&r->frames);
+++	return 0;
+++}
+++
+++int rvd_rect_set(rvd_state_t *st, double k, const double corner[4][2], const char **why)
+++{
+++	static const char *const keys[4] = {"tl", "tr", "br", "bl"};
+++	rvd_rect_t *r = st->rect;
+++	if (!r) {
+++		*why = "[rect] is not running";
+++		return -1;
+++	}
+++	if (!(k >= -1.5 && k <= 1.5)) {
+++		*why = "lens_k must be in -1.5..1.5";
+++		return -1;
+++	}
+++	rvd_rect_geom_t g = {.k = k};
+++	for (int i = 0; i < 4; i++) {
+++		for (int j = 0; j < 2; j++) {
+++			if (!(corner[i][j] >= 0.0 && corner[i][j] <= 1.0)) {
+++				*why = "corners must be fractions of the frame (0..1)";
+++				return -1;
+++			}
+++			g.corner[i][j] = corner[i][j];
+++		}
+++	}
+++	/* Built at the stream's configured size, as at start; if frames turn
+++	 * out another size the thread rebuilds from geom. */
+++	rvd_rect_map_t m = {0};
+++	if (rvd_rect_map_build(&m, &g, st->streams[r->stream].enc_cfg.width,
+++			       st->streams[r->stream].enc_cfg.height, r->ow, r->oh) != 0) {
+++		*why = "these corners and lens_k give no usable mapping";
+++		return -1;
+++	}
+++	pthread_mutex_lock(&r->lock);
+++	rvd_rect_map_t old = r->pending;
+++	r->pending = m;
+++	r->has_pending = true;
+++	r->geom = g;
+++	pthread_mutex_unlock(&r->lock);
+++	rvd_rect_map_free(&old);
+++
+++	char buf[48];
+++	snprintf(buf, sizeof(buf), "%.5f", k);
+++	rss_config_set_str(st->cfg, "rect", "lens_k", buf);
+++	for (int i = 0; i < 4; i++) {
+++		snprintf(buf, sizeof(buf), "%.5f,%.5f", g.corner[i][0], g.corner[i][1]);
+++		rss_config_set_str(st->cfg, "rect", keys[i], buf);
+++	}
+++	return 0;
+++}
++diff --git a/tests/test_ctrl.c b/tests/test_ctrl.c
++index fe18f65..c2f72f9 100644
++--- a/tests/test_ctrl.c
+++++ b/tests/test_ctrl.c
++@@ -355,6 +355,40 @@ bool rvd_rect_owns_fs(rvd_state_t *st, int fs_chn)
++ 	return false;
++ }
++ 
+++/* [rect] stubs: record what set-rect was given */
+++static struct {
+++	int running, sets;
+++	double k, corner[4][2];
+++} rect_stub;
+++
+++int rvd_rect_get(rvd_state_t *st, struct rvd_rect_info *out)
+++{
+++	(void)st;
+++	if (!rect_stub.running)
+++		return -1;
+++	memset(out, 0, sizeof(*out));
+++	out->k = rect_stub.k;
+++	memcpy(out->corner, rect_stub.corner, sizeof(out->corner));
+++	out->width = 160;
+++	out->height = 90;
+++	out->stream = 1;
+++	out->frames = 42;
+++	return 0;
+++}
+++
+++int rvd_rect_set(rvd_state_t *st, double k, const double corner[4][2], const char **why)
+++{
+++	(void)st;
+++	if (!rect_stub.running) {
+++		*why = "[rect] is not running";
+++		return -1;
+++	}
+++	rect_stub.sets++;
+++	rect_stub.k = k;
+++	memcpy(rect_stub.corner, corner, sizeof(rect_stub.corner));
+++	return 0;
+++}
+++
++ int rvd_ivs_grab_raw(rvd_state_t *st, uint8_t *buf, size_t cap, uint32_t *size, uint32_t *w,
++ 		     uint32_t *h, int timeout_ms)
++ {
++@@ -1443,6 +1477,72 @@ TEST get_rc_mode_reads_enc_cfg(void)
++ 	PASS();
++ }
++ 
+++/* ══════════════════════════════════════════════════════════════════
+++ *  [rect] geometry
+++ * ══════════════════════════════════════════════════════════════════ */
+++
+++TEST set_rect_passes_parsed_geometry(void)
+++{
+++	setup();
+++	memset(&rect_stub, 0, sizeof(rect_stub));
+++	rect_stub.running = 1;
+++	call("{\"cmd\":\"set-rect\",\"lens_k\":\"-0.4313\",\"tl\":\"0.1,0.2\",\"tr\":\"0.9,0.2\","
+++	     "\"br\":\"0.8,0.9\",\"bl\":\"0.2,0.9\"}");
+++	ASSERT(strstr(resp, "\"status\":\"ok\"") != NULL);
+++	ASSERT_EQ(1, rect_stub.sets);
+++	ASSERT(rect_stub.k < -0.4312 && rect_stub.k > -0.4314);
+++	ASSERT(rect_stub.corner[2][0] > 0.799 && rect_stub.corner[2][0] < 0.801);
+++	ASSERT(rect_stub.corner[3][1] > 0.899 && rect_stub.corner[3][1] < 0.901);
+++	teardown();
+++	PASS();
+++}
+++
+++TEST set_rect_rejects_bad_input(void)
+++{
+++	setup();
+++	memset(&rect_stub, 0, sizeof(rect_stub));
+++	rect_stub.running = 1;
+++	call("{\"cmd\":\"set-rect\",\"lens_k\":\"x\",\"tl\":\"0.1,0.2\",\"tr\":\"0.9,0.2\","
+++	     "\"br\":\"0.8,0.9\",\"bl\":\"0.2,0.9\"}");
+++	ASSERT(strstr(resp, "\"error\"") != NULL);
+++	call("{\"cmd\":\"set-rect\",\"lens_k\":\"0\",\"tl\":\"1.5,0.2\",\"tr\":\"0.9,0.2\","
+++	     "\"br\":\"0.8,0.9\",\"bl\":\"0.2,0.9\"}");
+++	ASSERT(strstr(resp, "\"error\"") != NULL);
+++	call("{\"cmd\":\"set-rect\",\"lens_k\":\"0\",\"tl\":\"0.1,0.2\"}");
+++	ASSERT(strstr(resp, "\"error\"") != NULL);
+++	ASSERT_EQ(0, rect_stub.sets);
+++	teardown();
+++	PASS();
+++}
+++
+++TEST rect_commands_without_rect_say_so(void)
+++{
+++	setup();
+++	memset(&rect_stub, 0, sizeof(rect_stub));
+++	call("{\"cmd\":\"get-rect\"}");
+++	ASSERT(strstr(resp, "not running") != NULL);
+++	call("{\"cmd\":\"set-rect\",\"lens_k\":\"0\",\"tl\":\"0.1,0.2\",\"tr\":\"0.9,0.2\","
+++	     "\"br\":\"0.8,0.9\",\"bl\":\"0.2,0.9\"}");
+++	ASSERT(strstr(resp, "not running") != NULL);
+++	teardown();
+++	PASS();
+++}
+++
+++TEST get_rect_reports_geometry(void)
+++{
+++	setup();
+++	memset(&rect_stub, 0, sizeof(rect_stub));
+++	rect_stub.running = 1;
+++	rect_stub.k = -0.5;
+++	rect_stub.corner[1][0] = 0.75;
+++	call("{\"cmd\":\"get-rect\"}");
+++	ASSERT(strstr(resp, "\"lens_k\":-0.5") != NULL);
+++	ASSERT(strstr(resp, "\"tr\":[0.75,0]") != NULL);
+++	ASSERT(strstr(resp, "\"frames\":42") != NULL);
+++	teardown();
+++	PASS();
+++}
+++
++ /* ══════════════════════════════════════════════════════════════════
++  *  Suite
++  * ══════════════════════════════════════════════════════════════════ */
++@@ -1538,4 +1638,10 @@ SUITE(ctrl_suite)
++ 	/* Getters read from correct source */
++ 	RUN_TEST(get_qp_bounds_reads_enc_cfg);
++ 	RUN_TEST(get_rc_mode_reads_enc_cfg);
+++
+++	/* [rect] */
+++	RUN_TEST(set_rect_passes_parsed_geometry);
+++	RUN_TEST(set_rect_rejects_bad_input);
+++	RUN_TEST(rect_commands_without_rect_say_so);
+++	RUN_TEST(get_rect_reports_geometry);
++ }
+diff --git a/package/thingino-raptor/files/raptor.webui.json b/package/thingino-raptor/files/raptor.webui.json
+index 4a9a125..67d14a4 100644
+--- a/package/thingino-raptor/files/raptor.webui.json
++++ b/package/thingino-raptor/files/raptor.webui.json
+@@ -35,6 +35,10 @@
+           "label": "Image Quality",
+           "href": "/streamer-image.html"
+         },
++        {
++          "label": "Webcam / Hyperion",
++          "href": "/streamer-hyperion.html"
++        },
+         {
+           "label": "RTSP Main stream",
+           "href": "/streamer-main.html"
+@@ -92,6 +96,7 @@
+   },
+   "cgi": [
+     "/x/json-config-save.cgi",
++    "/x/json-hyperion.cgi",
+     "/x/json-webtorrent.cgi",
+     "/x/restart-streamer.cgi",
+     "/x/webrtc-whip.cgi",
+@@ -109,6 +114,7 @@
+     "/streamer-main.html",
+     "/streamer-substream.html",
+     "/streamer-image.html",
++    "/streamer-hyperion.html",
+     "/streamer-osd.html",
+     "/streamer-sensor.html",
+     "/config-audio.html",
+diff --git a/package/thingino-raptor/files/www/a/hyperion-geom.js b/package/thingino-raptor/files/www/a/hyperion-geom.js
+new file mode 100644
+index 0000000..3fc90cd
+--- /dev/null
++++ b/package/thingino-raptor/files/www/a/hyperion-geom.js
+@@ -0,0 +1,143 @@
++/**
++ * Lens + perspective geometry of raptor's [rect] view, the same maths as
++ * rvd/rvd_rect_map.c, so the page can preview exactly what the camera sends.
++ *
++ * Lens: division model around the frame centre in units of the half
++ * diagonal R: undistorted = c + R d / (1 + k |d|^2). Corners (tl, tr, br, bl)
++ * are fractions of the source frame. Pure functions; loads in Node for tests.
++ */
++(function (root, factory) {
++  "use strict";
++  if (typeof module === "object" && module.exports) module.exports = factory();
++  else root.HyperionGeom = factory();
++})(typeof self !== "undefined" ? self : this, function () {
++  "use strict";
++
++  // Homography taking (0,0),(ow,0),(ow,oh),(0,oh) to dst[4]; null if singular.
++  function homography(ow, oh, dst) {
++    const src = [[0, 0], [ow, 0], [ow, oh], [0, oh]];
++    const a = [];
++    for (let i = 0; i < 4; i++) {
++      const [x, y] = src[i];
++      const [u, v] = dst[i];
++      a.push([x, y, 1, 0, 0, 0, -u * x, -u * y, u]);
++      a.push([0, 0, 0, x, y, 1, -v * x, -v * y, v]);
++    }
++    for (let c = 0; c < 8; c++) {
++      let p = c;
++      for (let r = c + 1; r < 8; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
++      if (Math.abs(a[p][c]) < 1e-12) return null;
++      if (p !== c) [a[c], a[p]] = [a[p], a[c]];
++      for (let r = 0; r < 8; r++) {
++        if (r === c) continue;
++        const f = a[r][c] / a[c][c];
++        for (let j = c; j < 9; j++) a[r][j] -= f * a[c][j];
++      }
++    }
++    const h = [];
++    for (let i = 0; i < 8; i++) h.push(a[i][8] / a[i][i]);
++    h.push(1);
++    return h;
++  }
++
++  /**
++   * Build a mapper for geometry g = {k, corners: [[x,y] x4]} on a sw x sh
++   * source and ow x oh output. Returns null for an unusable geometry, else
++   * {toSource(px, py)} giving source pixel coordinates (pixel centres at +0.5
++   * like the C table, before its clamp) for an output position.
++   */
++  function build(g, sw, sh, ow, oh) {
++    const cx = sw / 2, cy = sh / 2, R = Math.hypot(cx, cy), k = g.k;
++    const cu = [];
++    for (let i = 0; i < 4; i++) {
++      const dx = (g.corners[i][0] * sw - cx) / R, dy = (g.corners[i][1] * sh - cy) / R;
++      const s = 1 + k * (dx * dx + dy * dy);
++      if (s <= 0.05) return null;
++      cu.push([cx + (R * dx) / s, cy + (R * dy) / s]);
++    }
++    const h = homography(ow, oh, cu);
++    if (!h) return null;
++    return {
++      toSource(px, py) {
++        const w = h[6] * px + h[7] * py + h[8];
++        const ux = (h[0] * px + h[1] * py + h[2]) / w;
++        const uy = (h[3] * px + h[4] * py + h[5]) / w;
++        const dux = (ux - cx) / R, duy = (uy - cy) / R;
++        let dx = dux, dy = duy;
++        const ru = Math.hypot(dux, duy), disc = 1 - 4 * k * ru * ru;
++        if (k !== 0 && ru > 1e-12 && disc >= 0) {
++          const scale = (1 - Math.sqrt(disc)) / (2 * k * ru) / ru;
++          dx = dux * scale;
++          dy = duy * scale;
++        }
++        return [cx + R * dx - 0.5, cy + R * dy - 0.5];
++      },
++    };
++  }
++
++  /** The table the camera builds: [sx, sy] per output pixel, clamped, in pixels. */
++  function table(g, sw, sh, ow, oh) {
++    const m = build(g, sw, sh, ow, oh);
++    if (!m) return null;
++    const out = new Float64Array(ow * oh * 2);
++    const xmax = sw - 1.001, ymax = sh - 1.001;
++    for (let oy = 0; oy < oh; oy++)
++      for (let ox = 0; ox < ow; ox++) {
++        let [sx, sy] = m.toSource(ox + 0.5, oy + 0.5);
++        sx = sx < 0 ? 0 : sx > xmax ? xmax : sx;
++        sy = sy < 0 ? 0 : sy > ymax ? ymax : sy;
++        out[2 * (oy * ow + ox)] = sx;
++        out[2 * (oy * ow + ox) + 1] = sy;
++      }
++    return out;
++  }
++
++  /**
++   * The outline of the captured area in the source frame: the output's
++   * border mapped back through the lens, so straight screen edges show as the
++   * curves the camera sees. Points in source pixels, n per edge.
++   */
++  function outline(g, sw, sh, n) {
++    const ow = 160, oh = 90; // shape only; any aspect gives the same outline
++    const m = build(g, sw, sh, ow, oh);
++    if (!m) return null;
++    const pts = [];
++    const edge = (x0, y0, x1, y1) => {
++      for (let i = 0; i < n; i++) {
++        const t = i / n;
++        const p = m.toSource(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
++        pts.push([p[0] + 0.5, p[1] + 0.5]);
++      }
++    };
++    edge(0, 0, ow, 0);
++    edge(ow, 0, ow, oh);
++    edge(ow, oh, 0, oh);
++    edge(0, oh, 0, 0);
++    return pts;
++  }
++
++  /** Bilinear resample of RGBA source pixels through a table, into RGBA. */
++  function remapRGBA(src, sw, tab, ow, oh, dst) {
++    for (let i = 0; i < ow * oh; i++) {
++      const sx = tab[2 * i], sy = tab[2 * i + 1];
++      const x = Math.floor(sx), y = Math.floor(sy), ax = sx - x, ay = sy - y;
++      const p0 = (y * sw + x) * 4, p1 = p0 + sw * 4;
++      for (let c = 0; c < 3; c++) {
++        const top = src[p0 + c] * (1 - ax) + src[p0 + 4 + c] * ax;
++        const bot = src[p1 + c] * (1 - ax) + src[p1 + 4 + c] * ax;
++        dst[i * 4 + c] = top * (1 - ay) + bot * ay;
++      }
++      dst[i * 4 + 3] = 255;
++    }
++  }
++
++  /** "x,y" with both in 0..1 -> [x, y], or null. */
++  function parsePoint(s) {
++    const m = /^\s*([0-9.]+)\s*,\s*([0-9.]+)\s*$/.exec(String(s));
++    if (!m) return null;
++    const x = Number(m[1]), y = Number(m[2]);
++    return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? [x, y] : null;
++  }
++
++  return { build, table, outline, remapRGBA, parsePoint };
++});
+diff --git a/package/thingino-raptor/files/www/a/hyperion.js b/package/thingino-raptor/files/www/a/hyperion.js
+new file mode 100644
+index 0000000..1cb85ab
+--- /dev/null
++++ b/package/thingino-raptor/files/www/a/hyperion.js
+@@ -0,0 +1,337 @@
++/**
++ * Webcam / Hyperion page: corner editor for raptor's [rect] view, a preview
++ * of what goes over USB, live image settings, status. Backend:
++ * /x/json-hyperion.cgi. Geometry: /a/hyperion-geom.js (same maths as rvd).
++ */
++(function () {
++  "use strict";
++
++  const CGI = "/x/json-hyperion.cgi";
++  const G = window.HyperionGeom;
++  const NAMES = ["tl", "tr", "br", "bl"];
++  const LABELS = { tl: "top left", tr: "top right", br: "bottom right", bl: "bottom left" };
++  const IMAGE = [
++    { key: "ae_it", label: "Exposure", min: 1, max: 1124, unit: (v) => `${Math.round(v * 28)} µs`,
++      help: "Fixed: lower if bright scenes wash out to white, higher if the picture is dark." },
++    { key: "brightness", label: "Brightness", min: 0, max: 255, help: "128 is neutral." },
++    { key: "saturation", label: "Saturation", min: 0, max: 255, help: "128 is neutral." },
++    { key: "drc_strength", label: "Tone (DRC)", min: 0, max: 255, help: "Lifts mid-tones without blowing out whites." },
++    { key: "wb_r", label: "White balance: red", min: 1, max: 1024, help: "Set on a grey or white picture until it reads neutral." },
++    { key: "wb_b", label: "White balance: blue", min: 1, max: 1024, help: "" },
++  ];
++
++  const $ = (id) => document.getElementById(id);
++  const src = $("hy-source"), sctx = src.getContext("2d");
++  const out = $("hy-rect"), octx = out.getContext("2d");
++  const work = document.createElement("canvas"), wctx = work.getContext("2d", { willReadFrequently: true });
++
++  let geom = null; // {k, corners}
++  let outSize = [160, 90];
++  let pixels = null; // ImageData of the last picture
++  let drag = -1;
++  let dirty = false;
++  let timer = 0;
++
++  function alertBox(kind, text) {
++    const a = $("hy-alert");
++    if (!text) return a.classList.add("d-none");
++    a.className = `alert alert-${kind}`;
++    a.textContent = text;
++  }
++
++  function setDirty(v) {
++    dirty = v;
++    $("hy-dirty").classList.toggle("d-none", !v);
++  }
++
++  async function post(fields) {
++    const res = await fetch(CGI, {
++      method: "POST",
++      headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Requested-With": "hyperion" },
++      body: new URLSearchParams(fields).toString(),
++    });
++    const data = await res.json().catch(() => ({}));
++    if (!res.ok || data.status !== "ok") throw new Error(data.reason || `HTTP ${res.status}`);
++    return data;
++  }
++
++  /* ── drawing ── */
++
++  function draw() {
++    sctx.clearRect(0, 0, src.width, src.height);
++    if (pixels) sctx.putImageData(pixels, 0, 0);
++    if (!geom) return;
++    const pts = G.outline(geom, src.width, src.height, 24);
++    if (pts) {
++      sctx.lineWidth = 2;
++      sctx.strokeStyle = "#20c997";
++      sctx.beginPath();
++      pts.forEach((p, i) => (i ? sctx.lineTo(p[0], p[1]) : sctx.moveTo(p[0], p[1])));
++      sctx.closePath();
++      sctx.stroke();
++    }
++    geom.corners.forEach((c, i) => {
++      const x = c[0] * src.width, y = c[1] * src.height;
++      sctx.beginPath();
++      sctx.arc(x, y, i === drag ? 9 : 7, 0, Math.PI * 2);
++      sctx.fillStyle = "rgba(32,201,151,0.35)";
++      sctx.fill();
++      sctx.strokeStyle = "#fff";
++      sctx.lineWidth = 2;
++      sctx.stroke();
++    });
++    drawRect();
++  }
++
++  function drawRect() {
++    const [ow, oh] = outSize;
++    out.width = ow;
++    out.height = oh;
++    if (!pixels || !geom) return;
++    const tab = G.table(geom, pixels.width, pixels.height, ow, oh);
++    if (!tab) {
++      octx.clearRect(0, 0, ow, oh);
++      return;
++    }
++    const img = octx.createImageData(ow, oh);
++    G.remapRGBA(pixels.data, pixels.width, tab, ow, oh, img.data);
++    octx.putImageData(img, 0, 0);
++  }
++
++  async function snapshot() {
++    try {
++      const res = await fetch(`/x/ch1.jpg?${Date.now()}`, { cache: "no-store" });
++      if (!res.ok) throw new Error(`HTTP ${res.status}`);
++      const bmp = await createImageBitmap(await res.blob());
++      if (src.width !== bmp.width || src.height !== bmp.height) {
++        src.width = bmp.width;
++        src.height = bmp.height;
++      }
++      work.width = bmp.width;
++      work.height = bmp.height;
++      wctx.drawImage(bmp, 0, 0);
++      pixels = wctx.getImageData(0, 0, bmp.width, bmp.height);
++      draw();
++    } catch (e) {
++      alertBox("warning", `No picture from the camera (${e.message}).`);
++    }
++  }
++
++  /* ── corners ── */
++
++  function eventPos(ev) {
++    const r = src.getBoundingClientRect();
++    return [
++      Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)),
++      Math.min(1, Math.max(0, (ev.clientY - r.top) / r.height)),
++    ];
++  }
++
++  function nearest(p) {
++    const r = src.getBoundingClientRect();
++    let best = -1, bd = 30; // px on screen
++    geom.corners.forEach((c, i) => {
++      const d = Math.hypot((c[0] - p[0]) * r.width, (c[1] - p[1]) * r.height);
++      if (d < bd) {
++        bd = d;
++        best = i;
++      }
++    });
++    return best;
++  }
++
++  src.addEventListener("pointerdown", (ev) => {
++    if (!geom) return;
++    drag = nearest(eventPos(ev));
++    if (drag >= 0) src.setPointerCapture(ev.pointerId);
++    draw();
++  });
++  src.addEventListener("pointermove", (ev) => {
++    if (drag < 0) return;
++    geom.corners[drag] = eventPos(ev).map((v) => Math.round(v * 1e5) / 1e5);
++    draw();
++  });
++  const endDrag = () => {
++    if (drag < 0) return;
++    drag = -1;
++    draw();
++    sendGeom();
++  };
++  src.addEventListener("pointerup", endDrag);
++  src.addEventListener("pointercancel", endDrag);
++
++  // Keyboard: arrows nudge the last corner touched (shift: 10x)
++  let kbCorner = 0;
++  src.tabIndex = 0;
++  src.addEventListener("keydown", (ev) => {
++    if (!geom) return;
++    if (/^[1-4]$/.test(ev.key)) {
++      kbCorner = Number(ev.key) - 1;
++      return;
++    }
++    const step = (ev.shiftKey ? 10 : 1) / src.width;
++    const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[ev.key];
++    if (!d) return;
++    ev.preventDefault();
++    const c = geom.corners[kbCorner];
++    geom.corners[kbCorner] = [Math.min(1, Math.max(0, c[0] + d[0])), Math.min(1, Math.max(0, c[1] + d[1]))];
++    draw();
++    clearTimeout(timer);
++    timer = setTimeout(sendGeom, 400);
++  });
++
++  function setK(k, send) {
++    geom.k = Math.round(k * 1e4) / 1e4;
++    $("hy-k").value = geom.k;
++    $("hy-k-num").value = geom.k.toFixed(4);
++    draw();
++    if (send) {
++      clearTimeout(timer);
++      timer = setTimeout(sendGeom, 300);
++    }
++  }
++  $("hy-k").addEventListener("input", (ev) => setK(Number(ev.target.value), true));
++  $("hy-k-num").addEventListener("change", (ev) => {
++    const k = Number(ev.target.value);
++    if (Number.isFinite(k) && k >= -1.5 && k <= 1.5) setK(k, true);
++    else ev.target.value = geom.k.toFixed(4);
++  });
++
++  async function sendGeom() {
++    if (!G.build(geom, 640, 360, outSize[0], outSize[1])) {
++      alertBox("warning", "Those corners give no usable picture; not sent.");
++      return;
++    }
++    const f = { a: "rect", k: geom.k.toFixed(5) };
++    NAMES.forEach((n, i) => (f[n] = geom.corners[i].map((v) => v.toFixed(5)).join(",")));
++    try {
++      await post(f);
++      alertBox();
++      setDirty(true);
++    } catch (e) {
++      alertBox("danger", `The camera refused the corners: ${e.message}`);
++    }
++  }
++
++  /* ── picture settings ── */
++
++  function buildImage(values) {
++    const box = $("hy-image");
++    box.innerHTML = "";
++    IMAGE.forEach((s) => {
++      const v = values[s.key];
++      const col = document.createElement("div");
++      col.className = "col-12 col-md-6 col-xl-4";
++      col.innerHTML = `
++        <label class="form-label mb-0" for="hy-${s.key}">${s.label}</label>
++        <div class="d-flex gap-2 align-items-center">
++          <input type="range" class="form-range" id="hy-${s.key}" min="${s.min}" max="${s.max}" step="1">
++          <input type="text" class="form-control form-control-sm text-end hy-num" id="hy-${s.key}-num" inputmode="numeric" aria-label="${s.label} value">
++        </div>
++        <div class="small text-body-secondary"><span id="hy-${s.key}-unit"></span> ${s.help}</div>`;
++      box.appendChild(col);
++      const range = col.querySelector("input[type=range]"), num = col.querySelector("input[type=text]");
++      const unit = col.querySelector(`#hy-${s.key}-unit`);
++      let t = 0;
++      const show = (x) => {
++        range.value = x;
++        num.value = x;
++        unit.textContent = s.unit ? `≈ ${s.unit(x)}.` : "";
++      };
++      const send = (x) => {
++        clearTimeout(t);
++        t = setTimeout(async () => {
++          try {
++            await post({ a: "image", key: s.key, value: x });
++            alertBox();
++            setDirty(true);
++          } catch (e) {
++            alertBox("danger", `${s.label}: ${e.message}`);
++          }
++        }, 250);
++      };
++      if (v === undefined) {
++        range.disabled = num.disabled = true;
++        unit.textContent = "Not available.";
++      } else show(v);
++      range.addEventListener("input", () => {
++        show(Number(range.value));
++        send(Number(range.value));
++      });
++      num.addEventListener("change", () => {
++        const x = Math.round(Number(num.value));
++        if (Number.isFinite(x) && x >= s.min && x <= s.max) {
++          show(x);
++          send(x);
++        } else num.value = range.value;
++      });
++    });
++  }
++
++  /* ── status ── */
++
++  function statusRows(d) {
++    const w = d.rwc || {}, st = w.stats || {}, r = d.rect, ae = d.ae || {};
++    const rows = [
++      ["USB host", w.connected ? (w.streaming ? "reading" : "connected, not reading") : "not connected"],
++      ["Format", w.streaming ? `${w.format} ${w.resolution} from ring ${w.ring}` : "—"],
++      ["Frames / s", w.streaming ? (w.fps_delivered || 0).toFixed(1) : "—"],
++      ["Host stalls", `${st.host_timeouts || 0} (USB sessions ${st.sessions || 0})`],
++      ["Straightened view", r ? `${r.width}×${r.height} from stream ${r.stream}, ${r.frames} frames` : "off ([rect] not running)"],
++      ["Exposure now", ae.exposure_us ? `${ae.exposure_us} µs (total gain ${ae.total_gain})` : "—"],
++    ];
++    const tb = $("hy-status").tBodies[0];
++    tb.innerHTML = "";
++    rows.forEach(([k, v]) => {
++      const tr = tb.insertRow();
++      tr.insertCell().textContent = k;
++      tr.insertCell().textContent = v;
++    });
++  }
++
++  async function status(first) {
++    try {
++      const res = await fetch(CGI, { cache: "no-store" });
++      const d = await res.json();
++      statusRows(d);
++      if (first) {
++        if (d.rect) {
++          geom = { k: d.rect.lens_k, corners: NAMES.map((n) => d.rect[n].slice()) };
++          outSize = [d.rect.width, d.rect.height];
++          setK(geom.k, false);
++        } else {
++          alertBox("info", "The straightened view is off: set [rect] enabled = true in raptor.conf to use the corner editor.");
++          $("hy-k").disabled = $("hy-k-num").disabled = true;
++        }
++        buildImage(d.image || {});
++      }
++    } catch (e) {
++      if (first) alertBox("danger", `Cannot read the camera's state (${e.message}).`);
++    }
++  }
++
++  $("hy-save").addEventListener("click", async () => {
++    try {
++      await post({ a: "save" });
++      setDirty(false);
++      alertBox("success", "Saved to /etc/raptor.conf.");
++    } catch (e) {
++      alertBox("danger", `Save failed: ${e.message}`);
++    }
++  });
++
++  $("hy-snap").addEventListener("click", snapshot);
++  window.addEventListener("beforeunload", (ev) => {
++    if (dirty) {
++      ev.preventDefault();
++      ev.returnValue = "";
++    }
++  });
++
++  status(true).then(snapshot);
++  setInterval(() => {
++    if (document.hidden) return;
++    status(false);
++    if ($("hy-live").checked && drag < 0) snapshot();
++  }, 2000);
++})();
+diff --git a/package/thingino-raptor/files/www/streamer-hyperion.html b/package/thingino-raptor/files/www/streamer-hyperion.html
+new file mode 100644
+index 0000000..75d6d2e
+--- /dev/null
++++ b/package/thingino-raptor/files/www/streamer-hyperion.html
+@@ -0,0 +1,90 @@
++<!DOCTYPE html>
++<html lang="en" data-bs-theme="dark">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width,initial-scale=1">
++  <title>thingino · Webcam / Hyperion</title>
++  <script src="/a/theme-init.js"></script>
++  <link rel="icon" type="image/svg+xml" href="/a/favicon.svg">
++  <link rel="preconnect" href="https://fonts.googleapis.com">
++  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
++  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap">
++  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css"
++    integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
++  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css">
++  <link rel="stylesheet" href="/a/main.css">
++  <style>
++    #hy-source { width: 100%; height: auto; touch-action: none; cursor: crosshair; background: #000; }
++    #hy-rect { width: 100%; height: auto; image-rendering: pixelated; background: #000; }
++    .hy-num { width: 6rem; }
++    #hy-status td:first-child { color: var(--bs-secondary-color); padding-right: 1rem; white-space: nowrap; }
++  </style>
++</head>
++
++<body id="page-streamer-hyperion">
++<nav data-app-nav></nav>
++
++<main class="pb-4">
++  <div class="container">
++    <div data-app-controls></div>
++
++    <section>
++      <h3>Webcam / Hyperion</h3>
++      <p class="text-body-secondary">
++        Drag the four corners onto the TV screen's corners. The view on the right is what the camera
++        sends over USB (and what Hyperion turns into LED colours). Changes apply live; <b>Save</b> keeps them
++        after a restart.
++      </p>
++      <div id="hy-alert" class="alert d-none" role="alert"></div>
++
++      <div class="row g-3">
++        <div class="col-12 col-xl-8">
++          <canvas id="hy-source" width="640" height="360" aria-label="Camera picture with the capture corners"></canvas>
++          <div class="d-flex flex-wrap gap-2 align-items-center mt-2">
++            <button type="button" id="hy-snap" class="btn btn-secondary btn-sm"><i class="bi bi-camera me-1"></i>New picture</button>
++            <div class="form-check form-switch mb-0">
++              <input class="form-check-input" type="checkbox" role="switch" id="hy-live" checked>
++              <label class="form-check-label" for="hy-live">Refresh every 2 s</label>
++            </div>
++            <label for="hy-k" class="ms-xl-3 mb-0">Lens correction</label>
++            <input type="range" id="hy-k" class="form-range w-auto flex-grow-1" min="-1" max="0.3" step="0.001">
++            <input type="text" id="hy-k-num" class="form-control form-control-sm text-end hy-num" inputmode="decimal" aria-label="Lens correction value">
++          </div>
++          <p class="small text-body-secondary mt-1 mb-0">
++            Lens correction bends the outline: make it follow the screen's edges, which look curved through this lens.
++          </p>
++        </div>
++
++        <div class="col-12 col-xl-4">
++          <h5>Sent to Hyperion</h5>
++          <canvas id="hy-rect" width="160" height="90" aria-label="Straightened view sent to Hyperion"></canvas>
++          <p class="small text-body-secondary">Computed here from the picture on the left with the camera's own maths.</p>
++          <table id="hy-status" class="table table-sm small mb-0"><tbody></tbody></table>
++        </div>
++      </div>
++
++      <h4 class="mt-4">Picture</h4>
++      <p class="text-body-secondary">Fixed exposure and white balance for filming a TV. Changes apply live.</p>
++      <div class="row g-3" id="hy-image"></div>
++
++      <div class="d-flex gap-2 mt-4">
++        <button type="button" id="hy-save" class="btn btn-primary"><i class="bi bi-floppy me-1"></i> Save to /etc/raptor.conf</button>
++        <span id="hy-dirty" class="align-self-center text-warning small d-none">Unsaved changes</span>
++      </div>
++    </section>
++  </div>
++</main>
++
++<footer data-app-footer></footer>
++
++<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js"
++  integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI" crossorigin="anonymous"></script>
++<script src="/a/main.js"></script>
++<script src="/a/runtime-config.js"></script>
++<script src="/a/control-bar.js"></script>
++<script src="/a/navigation.js"></script>
++<script src="/a/footer.js"></script>
++<script src="/a/hyperion-geom.js"></script>
++<script src="/a/hyperion.js"></script>
++</body>
++</html>
+diff --git a/package/thingino-raptor/files/www/x/json-hyperion.cgi b/package/thingino-raptor/files/www/x/json-hyperion.cgi
+new file mode 100644
+index 0000000..74db385
+--- /dev/null
++++ b/package/thingino-raptor/files/www/x/json-hyperion.cgi
+@@ -0,0 +1,145 @@
++#!/bin/sh
++# Webcam / Hyperion page backend: status, live [rect] geometry and the image
++# settings that matter for TV capture, plus saving them.
++#
++# GET                      status: rwc, [rect], exposure, white balance, [image]
++# POST a=rect  k tl tr br bl     live geometry (rvd set-rect), not saved
++# POST a=image key value         live image setting, not saved
++# POST a=save                    write the live values to /etc/raptor.conf
++#
++# Writes need POST with "X-Requested-With: hyperion" (a cross-site form cannot
++# send that header), on top of the normal session.
++
++# shellcheck disable=SC1091  # auth.sh is installed on the camera, not in the build tree
++. /var/www/x/auth.sh
++require_auth
++export PATH=/sbin:/usr/sbin:/bin:/usr/bin
++
++reply() {
++	printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"
++	printf '%s\n' "$2"
++	exit 0
++}
++fail() {
++	reply "${2:-400 Bad Request}" "{\"status\":\"error\",\"reason\":\"$1\"}"
++}
++# Daemon JSON as is, or null when the daemon is down or answers with nothing
++djson() {
++	out=$(raptorctl "$@" 2>/dev/null)
++	case "$out" in
++		\{*) printf '%s' "$out" ;;
++		*) printf 'null' ;;
++	esac
++}
++# A live value set from the page and not saved yet wins over the file
++cur() {
++	if [ -f "/run/hyperion-ui/$1" ]; then cat "/run/hyperion-ui/$1"; else cfg image "$1"; fi
++}
++# raptorctl exits 0 on a daemon error; the answer says
++rc() {
++	out=$(raptorctl "$@" 2>&1)
++	case "$out" in
++		*"\"status\":\"ok\""*) return 0 ;;
++	esac
++	return 1
++}
++cfg() {
++	raptorctl config get "$1" "$2" 2>/dev/null
++}
++isint() {
++	case "$1" in
++		'' | *[!0-9]*) return 1 ;;
++	esac
++	[ ${#1} -le 5 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
++}
++isfrac() { printf '%s' "$1" | grep -Eq '^(0(\.[0-9]{1,6})?|1(\.0{1,6})?)$'; }
++ispoint() {
++	case "$1" in
++		*,*) isfrac "${1%%,*}" && isfrac "${1#*,}" ;;
++		*) return 1 ;;
++	esac
++}
++# value of one form field (no URL escapes are needed for what we accept,
++# except %2C for the comma between x and y)
++field() {
++	printf '%s' "$body" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1 | sed 's/%2[Cc]/,/g'
++}
++
++if [ "$REQUEST_METHOD" != "POST" ]; then
++	image="{"
++	sep=""
++	for k in brightness saturation drc_strength ae_it max_again max_dgain wb_mode wb_r wb_b; do
++		v=$(cur "$k")
++		case "$v" in
++			'' | *[!0-9a-z_]*) continue ;;
++		esac
++		case "$v" in
++			*[!0-9]*) v="\"$v\"" ;;
++		esac
++		image="$image$sep\"$k\":$v"
++		sep=","
++	done
++	image="$image}"
++	reply "200 OK" "{\"status\":\"ok\",\"rwc\":$(djson rwc status),\"rect\":$(djson rvd get-rect),\"ae\":$(djson rvd get-ae-manual),\"wb\":$(djson rvd get-wb),\"image\":$image}"
++fi
++
++[ "$HTTP_X_REQUESTED_WITH" = "hyperion" ] || fail "missing X-Requested-With" "403 Forbidden"
++case "$CONTENT_LENGTH" in
++	'' | *[!0-9]*) fail "no body" ;;
++esac
++[ "$CONTENT_LENGTH" -le 1024 ] || fail "body too large"
++body=$(head -c "$CONTENT_LENGTH")
++
++case "$(field a)" in
++	rect)
++		k=$(field k)
++		printf '%s' "$k" | grep -Eq '^-?[01](\.[0-9]{1,6})?$' || fail "k: a number in -1.5..1.5"
++		set -- "$k"
++		for c in tl tr br bl; do
++			p=$(field "$c")
++			ispoint "$p" || fail "$c: x,y with both in 0..1"
++			set -- "$@" "$p"
++		done
++		rc rvd set-rect "$@" && reply "200 OK" '{"status":"ok"}'
++		why=$(printf '%s' "$out" | sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' | head -c 120)
++		fail "${why:-rvd did not answer}" "422 Unprocessable Entity"
++		;;
++	image)
++		key=$(field key)
++		v=$(field value)
++		case "$key" in
++			brightness | saturation | drc_strength) lo=0 hi=255 ;;
++			ae_it) lo=1 hi=1124 ;;
++			wb_r | wb_b) lo=1 hi=4095 ;;
++			*) fail "key: brightness, saturation, drc_strength, ae_it, wb_r or wb_b" ;;
++		esac
++		isint "$v" "$lo" "$hi" || fail "$key: a whole number in $lo..$hi"
++		case "$key" in
++			brightness) rc rvd set-brightness "$v" ;;
++			saturation) rc rvd set-saturation "$v" ;;
++			drc_strength) rc rvd set-drc "$v" ;;
++			ae_it) rc rvd set-ae-manual it "$v" ;;
++			wb_r) rc rvd set-wb manual "$v" "$(cur wb_b)" ;;
++			wb_b) rc rvd set-wb manual "$(cur wb_r)" "$v" ;;
++		esac || fail "$key: not applied" "500 Internal Server Error"
++		# Unsaved live values, shown back by GET and needed by set-wb for the other gain
++		mkdir -p /run/hyperion-ui
++		printf '%s\n' "$v" >"/run/hyperion-ui/$key"
++		reply "200 OK" '{"status":"ok"}'
++		;;
++	save)
++		for f in /run/hyperion-ui/*; do
++			[ -f "$f" ] || continue
++			k=${f##*/}
++			raptorctl config set image "$k" "$(cat "$f")" >/dev/null 2>&1 || fail "saving $k failed" "500 Internal Server Error"
++			[ "$k" = wb_r ] || [ "$k" = wb_b ] && raptorctl config set image wb_mode manual >/dev/null 2>&1
++			rm -f "$f"
++		done
++		# rvd's own dirty keys: the [rect] geometry from set-rect
++		raptorctl config save >/dev/null 2>&1 || fail "raptor config save failed" "500 Internal Server Error"
++		reply "200 OK" '{"status":"ok","path":"/etc/raptor.conf"}'
++		;;
++	*)
++		fail "a: rect, image or save"
++		;;
++esac
+diff --git a/package/thingino-raptor/thingino-raptor.mk b/package/thingino-raptor/thingino-raptor.mk
+index 3db2a1c..49b5a96 100644
+--- a/package/thingino-raptor/thingino-raptor.mk
++++ b/package/thingino-raptor/thingino-raptor.mk
+@@ -220,6 +220,14 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
+ 		$(TARGET_DIR)/var/www/a/privacy-screen.js
+ 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/K10raptor-webcam \
+ 		$(TARGET_DIR)/etc/init.d/K10raptor-webcam
++	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-hyperion.html \
++		$(TARGET_DIR)/var/www/streamer-hyperion.html
++	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/hyperion.js \
++		$(TARGET_DIR)/var/www/a/hyperion.js
++	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/hyperion-geom.js \
++		$(TARGET_DIR)/var/www/a/hyperion-geom.js
++	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/json-hyperion.cgi \
++		$(TARGET_DIR)/var/www/x/json-hyperion.cgi
+ 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S33raptor-privacy \
+ 		$(TARGET_DIR)/etc/init.d/S33raptor-privacy
+ 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-image.html \

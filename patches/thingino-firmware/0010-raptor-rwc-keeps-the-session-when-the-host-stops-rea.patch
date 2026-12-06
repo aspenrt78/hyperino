@@ -1,0 +1,150 @@
+From dc4cc12113365cafdecd1e3e78a80a81d0cdb328 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 13:39:37 -0600
+Subject: [PATCH 10/11] raptor: rwc keeps the session when the host stops
+ reading
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...keep-session-when-host-stops-reading.patch | 132 ++++++++++++++++++
+ 1 file changed, 132 insertions(+)
+ create mode 100644 package/thingino-raptor/0008-rwc-keep-session-when-host-stops-reading.patch
+
+diff --git a/package/thingino-raptor/0008-rwc-keep-session-when-host-stops-reading.patch b/package/thingino-raptor/0008-rwc-keep-session-when-host-stops-reading.patch
+new file mode 100644
+index 0000000..b9e368f
+--- /dev/null
++++ b/package/thingino-raptor/0008-rwc-keep-session-when-host-stops-reading.patch
+@@ -0,0 +1,132 @@
++From a8a546d97eac089ecd1eafa1d01cd9c41767cce4 Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 5 Dec 2026 13:39:29 -0600
++Subject: [PATCH] rwc: keep the session when the host stops reading
++
++A host whose USB controller stalls for over 2 s (seen on a loaded
++Proxmox host) ended the session for good: the commit was dropped, and
++a host that only paused never commits again, so it waited for frames
++forever. Keep the commit, stop the stream, and let the 2 s refresh
++restart it until the host takes buffers again. Log once per stall.
++A new negotiation or a STREAMOFF/disconnect still ends the session.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ rwc/rwc_main.c | 38 +++++++++++++++++++++++++++++---------
++ 1 file changed, 29 insertions(+), 9 deletions(-)
++
++diff --git a/rwc/rwc_main.c b/rwc/rwc_main.c
++index 3b051ad..ab6b853 100644
++--- a/rwc/rwc_main.c
+++++ b/rwc/rwc_main.c
++@@ -95,6 +95,7 @@ typedef struct {
++ 	int buf_count;
++ 	int buf_wanted;
++ 	bool streaming;
+++	bool host_stalled; /* host timeout seen; restarting quietly until it reads */
++ 
++ 	/* Negotiation */
++ 	struct uvc_streaming_control probe;
++@@ -147,7 +148,10 @@ static void stop_streaming(rwc_state_t *st);
++  * In bulk mode the host commits once and then only reads. If rwc restarts
++  * (crash, stack restart) while the host keeps reading, it would never see
++  * another COMMIT; the choice is therefore persisted and resumed. A host
++- * that is in fact gone is caught by the host timeout. The init script
+++ * that stops taking buffers keeps its commit: the stream is restarted
+++ * every few seconds until it reads again, since a host that only paused
+++ * (a busy USB controller) will not commit again. A new host negotiates,
+++ * which drops the old session first. The init script
++  * removes the file whenever the gadget (and so the mode table) changes.
++  */
++ 
++@@ -298,6 +302,8 @@ static void handle_data_event(rwc_state_t *st, const struct uvc_request_data *da
++ 	 * before we see it, so anything still queued from the old session
++ 	 * would reach them first. Stop now: the GET_CUR the host needs
++ 	 * before it can commit is answered only after this. */
+++	if (!is_commit)
+++		st->host_stalled = false;
++ 	if (!is_commit && st->streaming) {
++ 		RSS_INFO("new negotiation, stopping the previous stream");
++ 		stop_streaming(st);
++@@ -305,6 +311,7 @@ static void handle_data_event(rwc_state_t *st, const struct uvc_request_data *da
++ 
++ 	/* Bulk mode: start/restart streaming after COMMIT (no STREAMON event) */
++ 	if (is_commit) {
+++		st->host_stalled = false;
++ 		bool same = st->streaming && st->cur.format == c.format &&
++ 			    st->cur.frame == c.frame && st->cur.interval == c.interval;
++ 		st->cur = c;
++@@ -548,10 +555,11 @@ static int start_streaming(rwc_state_t *st)
++ 	if (st->need_key)
++ 		rss_ring_request_idr(st->src->ring);
++ 
++-	RSS_INFO("streaming: %s %ux%u @ %u fps from ring %s (%ux%u @ %u/%u)",
++-		 rwc_kind_name(f->kind), fr->width, fr->height,
++-		 st->cur.interval ? 10000000 / st->cur.interval : 0, st->src->name, hdr->width,
++-		 hdr->height, hdr->fps_num, hdr->fps_den);
+++	if (!st->host_stalled)
+++		RSS_INFO("streaming: %s %ux%u @ %u fps from ring %s (%ux%u @ %u/%u)",
+++			 rwc_kind_name(f->kind), fr->width, fr->height,
+++			 st->cur.interval ? 10000000 / st->cur.interval : 0, st->src->name,
+++			 hdr->width, hdr->height, hdr->fps_num, hdr->fps_den);
++ 	return 0;
++ 
++ err:
++@@ -572,7 +580,8 @@ static void stop_streaming(rwc_state_t *st)
++ 	st->streaming = false;
++ 	st->src = NULL;
++ 	st->stats.fps = 0;
++-	RSS_INFO("streaming stopped");
+++	if (!st->host_stalled)
+++		RSS_INFO("streaming stopped");
++ }
++ 
++ /* The host is gone or stopped: forget the commit too. */
++@@ -580,6 +589,7 @@ static void end_session(rwc_state_t *st, const char *why)
++ {
++ 	if (st->streaming || st->committed)
++ 		RSS_INFO("session ended: %s", why);
+++	st->host_stalled = false;
++ 	stop_streaming(st);
++ 	st->committed = false;
++ 	state_save(st);
++@@ -662,6 +672,10 @@ static void reclaim_buffers(rwc_state_t *st)
++ 		}
++ 		if (buf.index < (unsigned)st->buf_count)
++ 			st->buffers[buf.index].queued = false;
+++		if (st->host_stalled) {
+++			st->host_stalled = false;
+++			RSS_INFO("host reading again");
+++		}
++ 	}
++ }
++ 
++@@ -717,11 +731,16 @@ static void deliver_frame(rwc_state_t *st)
++ 	stats_tick(st, now);
++ 
++ 	/* A buffer the host never takes back: it stopped reading (bulk
++-	 * hosts close without telling the device). */
+++	 * hosts close without telling the device), or its USB controller
+++	 * stalled. Keep the commit and let the 2 s refresh restart the
+++	 * stream: a host that resumes would never commit again. */
++ 	int64_t oldest = oldest_queued(st);
++ 	if (oldest && now - oldest > RWC_HOST_TIMEOUT_US) {
++ 		st->stats.host_timeouts++;
++-		end_session(st, "host stopped reading");
+++		if (!st->host_stalled)
+++			RSS_WARN("host stopped reading; restarting the stream until it does");
+++		st->host_stalled = true;
+++		stop_streaming(st);
++ 		return;
++ 	}
++ 
++@@ -1433,7 +1452,8 @@ int main(int argc, char **argv)
++ 					st.audio_ring = try_open_ring(st.audio_name);
++ 				audio_check_idle(&st);
++ 			}
++-			if (st.committed && !st.streaming && start_streaming(&st) == 0)
+++			if (st.committed && !st.streaming && start_streaming(&st) == 0 &&
+++			    !st.host_stalled)
++ 				RSS_INFO("source available, streaming resumed");
++ 			if (st.streaming && !st.src) {
++ 				/* The stall reattach found no ring yet: keep looking */

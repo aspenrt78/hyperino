@@ -1,7 +1,7 @@
 From 4d27465872a3709974ae52bb71a44b3dd47a15d0 Mon Sep 17 00:00:00 2001
 From: Chris <noreply@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 13:56:43 -0600
-Subject: [PATCH 3/8] t31 kernel: g_webcam descriptors from module parameters
+Subject: [PATCH 03/11] t31 kernel: g_webcam descriptors from module parameters
 
 0100: the UVC streaming descriptors are built at load time from mjpeg=,
 h264=, yuyv=, fps=, yuyv_max_rate= and the microphone is optional
@@ -1103,6 +1103,3 @@ index cb6e790..99b9aff 100644
  -- 
  2.54.0.windows.1
  
--- 
-2.54.0.windows.1
-
