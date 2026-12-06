@@ -115,3 +115,10 @@ The code is meant to go upstream into [Thingino](https://github.com/themactep/th
 Built on the work of [Thingino](https://github.com/themactep/thingino-firmware) (open firmware for Ingenic
 cameras), [Raptor](https://github.com/gtxaspec/raptor) (its streaming stack) and
 [Hyperion.ng](https://github.com/hyperion-project/hyperion.ng).
+
+## Licence
+
+- **This repository** (docs and anything new): [MIT](LICENSE). Keep the copyright notice when you reuse it.
+- **Patches to Raptor and raptor-hal** stay under those projects' licence, **GPL-3.0**; patches to
+  Thingino follow Thingino's **MIT** licence.
+- **Artwork** in [`art/`](art/): [CC BY 4.0](art/LICENSE.md). Credit "Hyperino by aspenrt78".
