@@ -1,0 +1,53 @@
+From 623197e2add52324615d58426d56b0a0786664a7 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 19:19:09 -0600
+Subject: [PATCH 12/12] raptor: Hyperion page writes need a custom Content-Type
+
+uhttpd passes only a fixed list of request headers to CGIs, so the
+X-Requested-With check refused every write. Require Content-Type
+application/x-hyperion-form instead: a cross-site page cannot send it
+without a CORS preflight, which uhttpd does not answer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ package/thingino-raptor/files/www/a/hyperion.js       | 2 +-
+ package/thingino-raptor/files/www/x/json-hyperion.cgi | 6 +++---
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/package/thingino-raptor/files/www/a/hyperion.js b/package/thingino-raptor/files/www/a/hyperion.js
+index 1cb85ab..6738c28 100644
+--- a/package/thingino-raptor/files/www/a/hyperion.js
++++ b/package/thingino-raptor/files/www/a/hyperion.js
+@@ -47,7 +47,7 @@
+   async function post(fields) {
+     const res = await fetch(CGI, {
+       method: "POST",
+-      headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Requested-With": "hyperion" },
++      headers: { "Content-Type": "application/x-hyperion-form" },
+       body: new URLSearchParams(fields).toString(),
+     });
+     const data = await res.json().catch(() => ({}));
+diff --git a/package/thingino-raptor/files/www/x/json-hyperion.cgi b/package/thingino-raptor/files/www/x/json-hyperion.cgi
+index 74db385..d8bb454 100644
+--- a/package/thingino-raptor/files/www/x/json-hyperion.cgi
++++ b/package/thingino-raptor/files/www/x/json-hyperion.cgi
+@@ -7,8 +7,8 @@
+ # POST a=image key value         live image setting, not saved
+ # POST a=save                    write the live values to /etc/raptor.conf
+ #
+-# Writes need POST with "X-Requested-With: hyperion" (a cross-site form cannot
+-# send that header), on top of the normal session.
++# Writes need POST with Content-Type application/x-hyperion-form (urlencoded
++# body): a cross-site page cannot send that type without a CORS preflight.
+ 
+ # shellcheck disable=SC1091  # auth.sh is installed on the camera, not in the build tree
+ . /var/www/x/auth.sh
+@@ -83,7 +83,7 @@ if [ "$REQUEST_METHOD" != "POST" ]; then
+ 	reply "200 OK" "{\"status\":\"ok\",\"rwc\":$(djson rwc status),\"rect\":$(djson rvd get-rect),\"ae\":$(djson rvd get-ae-manual),\"wb\":$(djson rvd get-wb),\"image\":$image}"
+ fi
+ 
+-[ "$HTTP_X_REQUESTED_WITH" = "hyperion" ] || fail "missing X-Requested-With" "403 Forbidden"
++[ "${CONTENT_TYPE%%;*}" = "application/x-hyperion-form" ] || fail "Content-Type must be application/x-hyperion-form" "415 Unsupported Media Type"
+ case "$CONTENT_LENGTH" in
+ 	'' | *[!0-9]*) fail "no body" ;;
+ esac
