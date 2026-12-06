@@ -1,0 +1,2178 @@
+From f5020798e15c5b688fb6d86d6c8e2ea88c4d39aa Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 19:45:05 -0600
+Subject: [PATCH 13/13] raptor: Hyperion colour calibration wizard
+
+Streamer > Webcam / Hyperion > Calibrate colours: shows full-screen
+patterns on the TV (black, white, 7 greys, 6 primaries/secondaries, dark
+primaries, orange, skin), measures the raw straightened view for each
+once it has settled, fits a calibration in the browser, tries it live,
+re-measures a subset through the corrected view decoded as Hyperion
+decodes it, and saves or discards it.
+
+The fit: per-area black and gain grids (black level and flat field,
+which also evens out the lens's darker edges where the LEDs sample),
+per-channel tone curves from the greys, and a 3x3 colour matrix in
+linear light, with the TV's gamma picked as the one the colours fit
+best. On a simulated camera (vignetting, tint, crosstalk, black floor,
+TV gamma 2.4) the C path lands within 1.8 code values of every pattern.
+The first step sets the fixed exposure so white does not clip.
+
+Patterns reach the TV by any route: /hyperion-pattern.html full screen
+follows the wizard by itself (TV browser, cast tab, computer on HDMI;
+it acknowledges each pattern), or by hand (slideshow with
+?manual=1, or downloaded PNGs from a USB stick or photo app) with a
+Measure button. Either way the wizard waits until the camera sees the
+picture change and settle.
+
+json-hyperion.cgi: raw rect frames, the pattern hand-off, and trial /
+save / revert / on / off of the calibration file. A trial only replaces
+the previous one once rvd accepts it, so a bad upload never reaches
+/etc. Raptor patch 0010 adds rvd rect-cal.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../0010-rvd-rect-colour-calibration.patch    | 964 ++++++++++++++++++
+ .../thingino-raptor/files/raptor.webui.json   |   2 +
+ .../files/www/a/hyperion-cal.js               | 309 ++++++
+ .../files/www/a/hyperion-pattern.js           | 114 +++
+ .../files/www/a/hyperion-wizard.js            | 363 +++++++
+ .../files/www/hyperion-pattern.html           |  26 +
+ .../files/www/streamer-hyperion-cal.html      | 128 +++
+ .../files/www/streamer-hyperion.html          |   1 +
+ .../files/www/x/json-hyperion.cgi             |  98 +-
+ package/thingino-raptor/thingino-raptor.mk    |  10 +
+ 10 files changed, 2008 insertions(+), 7 deletions(-)
+ create mode 100644 package/thingino-raptor/0010-rvd-rect-colour-calibration.patch
+ create mode 100644 package/thingino-raptor/files/www/a/hyperion-cal.js
+ create mode 100644 package/thingino-raptor/files/www/a/hyperion-pattern.js
+ create mode 100644 package/thingino-raptor/files/www/a/hyperion-wizard.js
+ create mode 100644 package/thingino-raptor/files/www/hyperion-pattern.html
+ create mode 100644 package/thingino-raptor/files/www/streamer-hyperion-cal.html
+
+diff --git a/package/thingino-raptor/0010-rvd-rect-colour-calibration.patch b/package/thingino-raptor/0010-rvd-rect-colour-calibration.patch
+new file mode 100644
+index 0000000..6325946
+--- /dev/null
++++ b/package/thingino-raptor/0010-rvd-rect-colour-calibration.patch
+@@ -0,0 +1,964 @@
++From cb1943378a7d19f6b1e30ff6c15286d691627760 Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 5 Dec 2026 19:40:08 -0600
++Subject: [PATCH] rvd: colour calibration of the [rect] view (rect-cal)
++
++A calibration file (default /etc/raptor-rect.cal, [rect] cal, on/off with
++[rect] cal_enabled) corrects the rectified view after the remap, so only
++what goes to the ambient-light host changes: per-area black and gain
++grids (black level and flat field, bilinear), per-channel tone LUTs to
++linear light, a 3x3 colour matrix, and the output gamma and YUV range.
++Limited range is the default because Hyperion decodes YUYV as limited
++range (measured on the camera: Y_hyp = 1.14 Y_cam - 15).
++
++Integer per-pixel path, about 30 ops a pixel at 160x90. rect-cal
++load [path] builds the tables on the control thread and swaps them in
++between frames; a file that does not parse is refused with a reason and
++the old one stays. A path other than [rect] cal is a trial: the config
++keeps naming the file a restart loads, and status reports both. on/off
++switch it; status reports. A bad file at start
++is reported and the view runs uncalibrated.
++
++Tests: 6 for parse/build/apply, 1 for the command; 587/587. End to end
++against a simulated camera (vignetting, tint, channel crosstalk, black
++floor, TV gamma 2.4): the browser fit applied by this code and decoded
++as Hyperion decodes it lands within 1.8 code values on average (worst 5)
++of every pattern, and the edge-band brightness spread on grey drops from
++12 to 3.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ raptorctl/raptorctl_dispatch.c |   3 +
++ raptorctl/raptorctl_help.c     |   1 +
++ rvd/Makefile                   |   2 +-
++ rvd/rvd.h                      |  10 ++
++ rvd/rvd_ctrl.c                 |  19 +++
++ rvd/rvd_rect.c                 | 110 ++++++++++++++
++ rvd/rvd_rect_cal.c             | 254 +++++++++++++++++++++++++++++++++
++ rvd/rvd_rect_cal.h             |  71 +++++++++
++ tests/Makefile                 |   1 +
++ tests/main.c                   |   2 +
++ tests/test_ctrl.c              |  47 ++++++
++ tests/test_rect_cal.c          | 216 ++++++++++++++++++++++++++++
++ 12 files changed, 735 insertions(+), 1 deletion(-)
++ create mode 100644 rvd/rvd_rect_cal.c
++ create mode 100644 rvd/rvd_rect_cal.h
++ create mode 100644 tests/test_rect_cal.c
++
++diff --git a/raptorctl/raptorctl_dispatch.c b/raptorctl/raptorctl_dispatch.c
++index 2862b90..403b9c1 100644
++--- a/raptorctl/raptorctl_dispatch.c
+++++ b/raptorctl/raptorctl_dispatch.c
++@@ -120,6 +120,8 @@ static const struct cmd_arg args_wb[] = {
++ static const struct cmd_arg args_rect[] = {
++ 	{"lens_k", A_STR}, {"tl", A_STR}, {"tr", A_STR}, {"br", A_STR}, {"bl", A_STR}, {NULL, A_END}};
++ 
+++static const struct cmd_arg args_rect_cal[] = {{"action", A_STR}, {"path", A_STR}, {NULL, A_END}};
+++
++ static const struct cmd_arg args_ae_manual[] = {
++ 	{"control", A_STR}, {"value", A_STR}, {NULL, A_END}};
++ 
++@@ -283,6 +285,7 @@ static const struct cmd_def cmd_table[] = {
++ 	/* [rect] geometry */
++ 	{"get-rect", NULL, 0, args_none},
++ 	{"set-rect", NULL, 5, args_rect},
+++	{"rect-cal", NULL, 1, args_rect_cal},
++ 
++ 	/* Sentinel */
++ 	{NULL, NULL, 0, NULL},
++diff --git a/raptorctl/raptorctl_help.c b/raptorctl/raptorctl_help.c
++index 2b23136..a2f59e4 100644
++--- a/raptorctl/raptorctl_help.c
+++++ b/raptorctl/raptorctl_help.c
++@@ -87,6 +87,7 @@ const struct help_entry help_entries[] = {
++ 	{"rvd", "set-ae-manual <ctl> [val]           it|again|dgain|ispdgain <n|auto>, freeze <on|off>, auto"},
++ 	{"rvd", "get-rect                            Show [rect] lens_k and corners"},
++ 	{"rvd", "set-rect <k> <tl> <tr> <br> <bl>    Live [rect] geometry; corners x,y in 0..1"},
+++	{"rvd", "rect-cal <load [path]|on|off|status> [rect] colour calibration"},
++ 	{"rvd", "set-max-again <val>                 Max analog gain"},
++ 	{"rvd", "set-max-dgain <val>                 Max digital gain"},
++ 	{"rvd", "set-dpc <val>                       Dead pixel correction (0-255)"},
++diff --git a/rvd/Makefile b/rvd/Makefile
++index 675be8e..081f734 100644
++--- a/rvd/Makefile
+++++ b/rvd/Makefile
++@@ -1,4 +1,4 @@
++-SRCS := rvd_main.c rvd_pipeline.c rvd_frame_loop.c rvd_ctrl.c rvd_osd.c rvd_osd_pos.c rvd_osd_pool.c rvd_ivs.c rvd_ring_size.c rvd_frame_result.c rvd_ivs_raw.c rvd_rect.c rvd_rect_map.c
+++SRCS := rvd_main.c rvd_pipeline.c rvd_frame_loop.c rvd_ctrl.c rvd_osd.c rvd_osd_pos.c rvd_osd_pool.c rvd_ivs.c rvd_ring_size.c rvd_frame_result.c rvd_ivs_raw.c rvd_rect.c rvd_rect_map.c rvd_rect_cal.c
++ OBJS := $(SRCS:.c=.o)
++ BIN  := rvd
++ 
++diff --git a/rvd/rvd.h b/rvd/rvd.h
++index d6ea8b9..48290a3 100644
++--- a/rvd/rvd.h
+++++ b/rvd/rvd.h
++@@ -307,6 +307,16 @@ struct rvd_rect_info {
++ };
++ int rvd_rect_get(rvd_state_t *st, struct rvd_rect_info *out);
++ int rvd_rect_set(rvd_state_t *st, double k, const double corner[4][2], const char **why);
+++/* Colour calibration (rvd_rect_cal.h): action "load" [path] parses and
+++ * builds the file and swaps it in between frames, "on" / "off" switch it,
+++ * "status" only reports. 0 with info filled, or -1 with a reason. */
+++struct rvd_rect_cal_info {
+++	bool loaded, enabled;
+++	char path[128];	       /* [rect] cal, loaded at start */
+++	char loaded_from[128]; /* the file in use ("" when none) */
+++};
+++int rvd_rect_cal_cmd(rvd_state_t *st, const char *action, const char *path,
+++		     struct rvd_rect_cal_info *info, const char **why);
++ int rvd_ivs_grab_raw(rvd_state_t *st, uint8_t *buf, size_t cap, uint32_t *size, uint32_t *w,
++ 		     uint32_t *h, int timeout_ms);
++ 
++diff --git a/rvd/rvd_ctrl.c b/rvd/rvd_ctrl.c
++index 8edda2c..48b5402 100644
++--- a/rvd/rvd_ctrl.c
+++++ b/rvd/rvd_ctrl.c
++@@ -2714,6 +2714,25 @@ static int handle_rect_cmd(const char *cmd, const char *cmd_json, rvd_state_t *s
++ 		return rss_ctrl_resp_ok(resp, resp_size);
++ 	}
++ 
+++	/* rect-cal <load [path]|on|off|status> */
+++	if (strcmp(cmd, "rect-cal") == 0) {
+++		char action[16] = "", path[160] = "";
+++		if (rss_json_get_str(cmd_json, "action", action, sizeof(action)) != 0)
+++			return rss_ctrl_resp_error(resp, resp_size, "need load [path], on, off or status");
+++		rss_json_get_str(cmd_json, "path", path, sizeof(path));
+++		struct rvd_rect_cal_info in;
+++		const char *why = "";
+++		if (rvd_rect_cal_cmd(st, action, path, &in, &why) != 0)
+++			return rss_ctrl_resp_error(resp, resp_size, why);
+++		cJSON *r = cJSON_CreateObject();
+++		cJSON_AddStringToObject(r, "status", "ok");
+++		cJSON_AddBoolToObject(r, "loaded", in.loaded);
+++		cJSON_AddBoolToObject(r, "enabled", in.enabled);
+++		cJSON_AddStringToObject(r, "path", in.path);
+++		cJSON_AddStringToObject(r, "loaded_from", in.loaded_from);
+++		return rss_ctrl_resp_json(resp, resp_size, r);
+++	}
+++
++ 	return 0;
++ }
++ 
++diff --git a/rvd/rvd_rect.c b/rvd/rvd_rect.c
++index fddb2d7..dc6e73d 100644
++--- a/rvd/rvd_rect.c
+++++ b/rvd/rvd_rect.c
++@@ -20,6 +20,7 @@
++ 
++ #include "rvd.h"
++ #include "rvd_rect_map.h"
+++#include "rvd_rect_cal.h"
++ 
++ #define RECT_RING   "rect"
++ #define RECT_SLOTS  4
++@@ -45,8 +46,40 @@ typedef struct {
++ 	pthread_mutex_t lock;
++ 	rvd_rect_map_t pending;
++ 	bool has_pending;
+++	/* colour calibration: same hand-over as the map */
+++	rvd_rect_cal_t cal, cal_pending;
+++	bool has_cal_pending;
+++	_Atomic bool cal_on;
+++	char cal_path[128];   /* [rect] cal: what a restart loads */
+++	char cal_loaded[128]; /* what is in use; another path is a trial */
++ } rvd_rect_t;
++ 
+++#define RECT_CAL_DEFAULT "/etc/raptor-rect.cal"
+++
+++static int cal_load_file(rvd_rect_t *r, const char *path, rvd_rect_cal_t *out, const char **why)
+++{
+++	int size = 0;
+++	char *text = rss_read_file(path, &size);
+++	if (!text) {
+++		*why = "cannot read the calibration file";
+++		return -1;
+++	}
+++	rvd_rect_cal_params_t *p = malloc(sizeof(*p));
+++	if (!p) {
+++		free(text);
+++		*why = "no memory";
+++		return -1;
+++	}
+++	int ret = rvd_rect_cal_parse(text, p, why);
+++	free(text);
+++	if (ret == 0 && rvd_rect_cal_build(out, p, r->ow, r->oh) != 0) {
+++		*why = "no memory for the calibration tables";
+++		ret = -1;
+++	}
+++	free(p);
+++	return ret;
+++}
+++
++ static int parse_geom(rss_config_t *cfg, rvd_rect_geom_t *g)
++ {
++ 	static const char *const keys[4] = {"tl", "tr", "br", "bl"};
++@@ -129,6 +162,21 @@ static void *rect_thread(void *arg)
++ 		int64_t ts = info.timestamp ? info.timestamp : rss_timestamp_us();
++ 		RSS_HAL_CALL(st->ops, fs_release_frame, st->hal_ctx, r->fs_chn, frame);
++ 
+++		pthread_mutex_lock(&r->lock);
+++		if (r->has_cal_pending) {
+++			rvd_rect_cal_t old = r->cal;
+++			r->cal = r->cal_pending;
+++			memset(&r->cal_pending, 0, sizeof(r->cal_pending));
+++			r->has_cal_pending = false;
+++			pthread_mutex_unlock(&r->lock);
+++			rvd_rect_cal_free(&old);
+++			RSS_INFO("rect: new colour calibration in use");
+++		} else {
+++			pthread_mutex_unlock(&r->lock);
+++		}
+++		if (r->cal.black && atomic_load(&r->cal_on))
+++			rvd_rect_cal_apply(&r->cal, r->out);
+++
++ 		rss_ring_publish(r->ring, r->out, (uint32_t)r->ow * r->oh * 2, ts, 0, 1, RSS_SRC_SEQ_NONE);
++ 		atomic_fetch_add(&r->frames, 1);
++ 		if (rvd_ivs_owns_fs(st, r->fs_chn)) {
++@@ -177,6 +225,21 @@ int rvd_rect_start(rvd_state_t *st)
++ 		goto fail;
++ 	}
++ 
+++	/* No file: not calibrated yet. A bad one: run uncalibrated, say why. */
+++	snprintf(r->cal_path, sizeof(r->cal_path), "%s",
+++		 rss_config_get_str(cfg, "rect", "cal", RECT_CAL_DEFAULT));
+++	atomic_store(&r->cal_on, rss_config_get_bool(cfg, "rect", "cal_enabled", true));
+++	if (access(r->cal_path, F_OK) == 0) {
+++		const char *why = "";
+++		if (cal_load_file(r, r->cal_path, &r->cal, &why) != 0)
+++			RSS_WARN("rect: calibration %s not used: %s", r->cal_path, why);
+++		else {
+++			snprintf(r->cal_loaded, sizeof(r->cal_loaded), "%s", r->cal_path);
+++			RSS_INFO("rect: colour calibration %s (%s)", r->cal_path,
+++				 atomic_load(&r->cal_on) ? "on" : "off");
+++		}
+++	}
+++
++ 	size_t fsz = (size_t)r->ow * r->oh * 2;
++ 	r->out = malloc(fsz);
++ 	r->ring = rss_ring_create(RECT_RING, RECT_SLOTS, (uint32_t)(fsz * (RECT_SLOTS + 2)));
++@@ -209,6 +272,7 @@ fail:
++ 		rss_ring_destroy(r->ring);
++ 	free(r->out);
++ 	rvd_rect_map_free(&r->map);
+++	rvd_rect_cal_free(&r->cal);
++ 	pthread_mutex_destroy(&r->lock);
++ 	free(r);
++ 	return -1;
++@@ -225,6 +289,8 @@ void rvd_rect_stop(rvd_state_t *st)
++ 	free(r->out);
++ 	rvd_rect_map_free(&r->map);
++ 	rvd_rect_map_free(&r->pending);
+++	rvd_rect_cal_free(&r->cal);
+++	rvd_rect_cal_free(&r->cal_pending);
++ 	pthread_mutex_destroy(&r->lock);
++ 	free(r);
++ 	st->rect = NULL;
++@@ -299,3 +365,47 @@ int rvd_rect_set(rvd_state_t *st, double k, const double corner[4][2], const cha
++ 	}
++ 	return 0;
++ }
+++
+++int rvd_rect_cal_cmd(rvd_state_t *st, const char *action, const char *path,
+++		     struct rvd_rect_cal_info *info, const char **why)
+++{
+++	rvd_rect_t *r = st->rect;
+++	if (!r) {
+++		*why = "[rect] is not running";
+++		return -1;
+++	}
+++	if (!strcmp(action, "load")) {
+++		if (!path || !*path)
+++			path = r->cal_path;
+++		if (strlen(path) >= sizeof(r->cal_path) || path[0] != '/') {
+++			*why = "path: absolute, under 128 characters";
+++			return -1;
+++		}
+++		rvd_rect_cal_t c;
+++		if (cal_load_file(r, path, &c, why) != 0)
+++			return -1;
+++		pthread_mutex_lock(&r->lock);
+++		rvd_rect_cal_t old = r->cal_pending;
+++		r->cal_pending = c;
+++		r->has_cal_pending = true;
+++		pthread_mutex_unlock(&r->lock);
+++		rvd_rect_cal_free(&old);
+++		/* another path is a trial: [rect] cal keeps naming the file a
+++		 * restart loads */
+++		snprintf(r->cal_loaded, sizeof(r->cal_loaded), "%s", path);
+++	} else if (!strcmp(action, "on") || !strcmp(action, "off")) {
+++		bool on = action[1] == 'n';
+++		atomic_store(&r->cal_on, on);
+++		rss_config_set_str(st->cfg, "rect", "cal_enabled", on ? "true" : "false");
+++	} else if (strcmp(action, "status") != 0) {
+++		*why = "action: load [path], on, off or status";
+++		return -1;
+++	}
+++	pthread_mutex_lock(&r->lock);
+++	info->loaded = r->cal.black != NULL || r->has_cal_pending;
+++	pthread_mutex_unlock(&r->lock);
+++	info->enabled = atomic_load(&r->cal_on);
+++	snprintf(info->path, sizeof(info->path), "%s", r->cal_path);
+++	snprintf(info->loaded_from, sizeof(info->loaded_from), "%s", r->cal_loaded);
+++	return 0;
+++}
++diff --git a/rvd/rvd_rect_cal.c b/rvd/rvd_rect_cal.c
++new file mode 100644
++index 0000000..f816c7f
++--- /dev/null
+++++ b/rvd/rvd_rect_cal.c
++@@ -0,0 +1,254 @@
+++/*
+++ * rvd_rect_cal.c -- colour calibration of the [rect] view
+++ */
+++
+++#include "rvd_rect_cal.h"
+++
+++#include <ctype.h>
+++#include <math.h>
+++#include <stdlib.h>
+++#include <string.h>
+++
+++/* Skip blanks and '#' comments; returns the next token start or NULL at end */
+++static const char *next_token(const char *s)
+++{
+++	for (;;) {
+++		while (*s && isspace((unsigned char)*s))
+++			s++;
+++		if (*s != '#')
+++			return *s ? s : NULL;
+++		while (*s && *s != '\n')
+++			s++;
+++	}
+++}
+++
+++static int read_numbers(const char **sp, float *out, int n, float lo, float hi)
+++{
+++	const char *s = *sp;
+++	for (int i = 0; i < n; i++) {
+++		s = next_token(s);
+++		if (!s)
+++			return -1;
+++		char *end;
+++		double v = strtod(s, &end);
+++		if (end == s || !(v >= lo && v <= hi))
+++			return -1;
+++		out[i] = (float)v;
+++		s = end;
+++	}
+++	*sp = s;
+++	return 0;
+++}
+++
+++int rvd_rect_cal_parse(const char *text, rvd_rect_cal_params_t *p, const char **why)
+++{
+++	memset(p, 0, sizeof(*p));
+++	p->gamma = 2.2f;
+++	p->limited = 1;
+++	unsigned seen = 0;
+++	enum { S_MAGIC = 1, S_GRID = 2, S_BLACK = 4, S_GAIN = 8, S_LUT = 16, S_CCM = 128 };
+++	const char *s = text;
+++
+++	while ((s = next_token(s)) != NULL) {
+++		char kw[16];
+++		size_t n = 0;
+++		while (s[n] && !isspace((unsigned char)s[n]) && n < sizeof(kw) - 1)
+++			n++;
+++		memcpy(kw, s, n);
+++		kw[n] = '\0';
+++		s += n;
+++
+++		if (!strcmp(kw, "rectcal")) {
+++			float v;
+++			if (read_numbers(&s, &v, 1, 1, 1) != 0) {
+++				*why = "rectcal: only version 1 is known";
+++				return -1;
+++			}
+++			seen |= S_MAGIC;
+++		} else if (!(seen & S_MAGIC)) {
+++			*why = "not a calibration file (no 'rectcal 1' first)";
+++			return -1;
+++		} else if (!strcmp(kw, "grid")) {
+++			float g[2];
+++			if (read_numbers(&s, g, 2, 2, RVD_CAL_GRID_MAX) != 0 || g[0] != (int)g[0] ||
+++			    g[1] != (int)g[1]) {
+++				*why = "grid: two whole numbers in 2..32";
+++				return -1;
+++			}
+++			p->gw = (int)g[0];
+++			p->gh = (int)g[1];
+++			seen |= S_GRID;
+++		} else if (!strcmp(kw, "black") || !strcmp(kw, "gain")) {
+++			if (!(seen & S_GRID)) {
+++				*why = "grid must come before black and gain";
+++				return -1;
+++			}
+++			int black = kw[0] == 'b';
+++			if (read_numbers(&s, black ? p->black : p->gain, p->gw * p->gh * 3,
+++					 black ? 0.0f : 0.05f, black ? 255.0f : 16.0f) != 0) {
+++				*why = black ? "black: W*H*3 numbers in 0..255" :
+++					       "gain: W*H*3 numbers in 0.05..16";
+++				return -1;
+++			}
+++			seen |= black ? S_BLACK : S_GAIN;
+++		} else if (!strcmp(kw, "lut_r") || !strcmp(kw, "lut_g") || !strcmp(kw, "lut_b")) {
+++			int c = kw[4] == 'r' ? 0 : kw[4] == 'g' ? 1 : 2;
+++			if (read_numbers(&s, p->lut[c], 256, 0, 1) != 0) {
+++				*why = "lut: 256 numbers in 0..1";
+++				return -1;
+++			}
+++			for (int i = 1; i < 256; i++)
+++				if (p->lut[c][i] < p->lut[c][i - 1]) {
+++					*why = "lut: must not decrease";
+++					return -1;
+++				}
+++			seen |= S_LUT << c;
+++		} else if (!strcmp(kw, "ccm")) {
+++			if (read_numbers(&s, p->ccm, 9, -8, 8) != 0) {
+++				*why = "ccm: 9 numbers in -8..8";
+++				return -1;
+++			}
+++			seen |= S_CCM;
+++		} else if (!strcmp(kw, "gamma")) {
+++			if (read_numbers(&s, &p->gamma, 1, 1, 4) != 0) {
+++				*why = "gamma: a number in 1..4";
+++				return -1;
+++			}
+++		} else if (!strcmp(kw, "range")) {
+++			s = next_token(s);
+++			if (s && !strncmp(s, "limited", 7) && (!s[7] || isspace((unsigned char)s[7]))) {
+++				p->limited = 1;
+++				s += 7;
+++			} else if (s && !strncmp(s, "full", 4) && (!s[4] || isspace((unsigned char)s[4]))) {
+++				p->limited = 0;
+++				s += 4;
+++			} else {
+++				*why = "range: limited or full";
+++				return -1;
+++			}
+++		} else {
+++			*why = "unknown keyword";
+++			return -1;
+++		}
+++	}
+++	unsigned all = S_MAGIC | S_GRID | S_BLACK | S_GAIN | (S_LUT * 7) | S_CCM;
+++	if ((seen & all) != all) {
+++		*why = "incomplete: needs rectcal, grid, black, gain, lut_r/g/b and ccm";
+++		return -1;
+++	}
+++	return 0;
+++}
+++
+++void rvd_rect_cal_free(rvd_rect_cal_t *c)
+++{
+++	free(c->black);
+++	free(c->gain);
+++	memset(c, 0, sizeof(*c));
+++}
+++
+++static float node_lerp(const float *grid, int gw, int gh, int c, float gx, float gy)
+++{
+++	int i0 = (int)gx, j0 = (int)gy;
+++	if (i0 > gw - 2)
+++		i0 = gw - 2;
+++	if (j0 > gh - 2)
+++		j0 = gh - 2;
+++	float fx = gx - i0, fy = gy - j0;
+++	const float *a = &grid[(j0 * gw + i0) * 3 + c], *b = a + 3, *d = a + gw * 3, *e = d + 3;
+++	return (*a * (1 - fx) + *b * fx) * (1 - fy) + (*d * (1 - fx) + *e * fx) * fy;
+++}
+++
+++int rvd_rect_cal_build(rvd_rect_cal_t *c, const rvd_rect_cal_params_t *p, int ow, int oh)
+++{
+++	memset(c, 0, sizeof(*c));
+++	if (ow < 2 || oh < 2 || (ow & 1) || p->gw < 2 || p->gh < 2)
+++		return -1;
+++	size_t n = (size_t)ow * oh * 3;
+++	c->black = malloc(n * sizeof(*c->black));
+++	c->gain = malloc(n * sizeof(*c->gain));
+++	if (!c->black || !c->gain) {
+++		rvd_rect_cal_free(c);
+++		return -1;
+++	}
+++	c->ow = ow;
+++	c->oh = oh;
+++	c->limited = p->limited;
+++
+++	for (int y = 0; y < oh; y++) {
+++		float gy = (float)y * (p->gh - 1) / (oh - 1);
+++		for (int x = 0; x < ow; x++) {
+++			float gx = (float)x * (p->gw - 1) / (ow - 1);
+++			for (int ch = 0; ch < 3; ch++) {
+++				size_t i = ((size_t)y * ow + x) * 3 + ch;
+++				c->black[i] = (int16_t)lroundf(
+++					node_lerp(p->black, p->gw, p->gh, ch, gx, gy) * 16);
+++				float g = node_lerp(p->gain, p->gw, p->gh, ch, gx, gy) * 256;
+++				c->gain[i] = (uint16_t)(g > 65535 ? 65535 : lroundf(g));
+++			}
+++		}
+++	}
+++	for (int ch = 0; ch < 3; ch++) {
+++		for (int i = 0; i < 256; i++)
+++			c->lut[ch][i] = (uint16_t)lroundf(p->lut[ch][i] * 4095);
+++		c->lut[ch][256] = c->lut[ch][255];
+++	}
+++	for (int i = 0; i < 9; i++)
+++		c->ccm[i] = (int32_t)lroundf(p->ccm[i] * 4096);
+++	for (int i = 0; i < 4096; i++)
+++		c->enc[i] = (uint8_t)lroundf(255.0f * powf(i / 4095.0f, 1.0f / p->gamma));
+++	return 0;
+++}
+++
+++static inline int clampi(int v, int lo, int hi)
+++{
+++	return v < lo ? lo : v > hi ? hi : v;
+++}
+++
+++/* One pixel: Y and the pair's chroma (both centred) to corrected 8-bit RGB */
+++static inline void pixel(const rvd_rect_cal_t *c, size_t i, int y, int u, int v, int rgb[3])
+++{
+++	/* full-range BT.601, x16 */
+++	int in[3] = {
+++		y * 16 + ((359 * v) >> 4),
+++		y * 16 - ((88 * u + 183 * v) >> 4),
+++		y * 16 + ((454 * u) >> 4),
+++	};
+++	int lin[3];
+++	for (int ch = 0; ch < 3; ch++) {
+++		int n = ((in[ch] - c->black[i + ch]) * (int)c->gain[i + ch]) >> 8;
+++		n = clampi(n, 0, 255 * 16);
+++		int k = n >> 4, f = n & 15;
+++		int a = c->lut[ch][k], b = c->lut[ch][k + 1];
+++		lin[ch] = a + (((b - a) * f) >> 4);
+++	}
+++	for (int r = 0; r < 3; r++) {
+++		int s = (c->ccm[r * 3] * lin[0] + c->ccm[r * 3 + 1] * lin[1] + c->ccm[r * 3 + 2] * lin[2] +
+++			 2048) >> 12;
+++		rgb[r] = c->enc[clampi(s, 0, 4095)];
+++	}
+++}
+++
+++void rvd_rect_cal_apply(const rvd_rect_cal_t *c, uint8_t *yuyv)
+++{
+++	size_t px = 0;
+++	for (int row = 0; row < c->oh; row++) {
+++		for (int x = 0; x < c->ow; x += 2, yuyv += 4, px += 2) {
+++			int u = yuyv[1] - 128, v = yuyv[3] - 128;
+++			int a[3], b[3];
+++			pixel(c, px * 3, yuyv[0], u, v, a);
+++			pixel(c, (px + 1) * 3, yuyv[2], u, v, b);
+++			int r = a[0] + b[0], g = a[1] + b[1], bl = a[2] + b[2]; /* pair sums */
+++			if (c->limited) {
+++				yuyv[0] = (uint8_t)(16 + ((66 * a[0] + 129 * a[1] + 25 * a[2] + 128) >> 8));
+++				yuyv[2] = (uint8_t)(16 + ((66 * b[0] + 129 * b[1] + 25 * b[2] + 128) >> 8));
+++				yuyv[1] = (uint8_t)clampi(128 + ((-38 * r - 74 * g + 112 * bl + 256) >> 9), 16, 240);
+++				yuyv[3] = (uint8_t)clampi(128 + ((112 * r - 94 * g - 18 * bl + 256) >> 9), 16, 240);
+++			} else {
+++				yuyv[0] = (uint8_t)((77 * a[0] + 150 * a[1] + 29 * a[2] + 128) >> 8);
+++				yuyv[2] = (uint8_t)((77 * b[0] + 150 * b[1] + 29 * b[2] + 128) >> 8);
+++				yuyv[1] = (uint8_t)clampi(128 + ((-43 * r - 85 * g + 128 * bl + 256) >> 9), 0, 255);
+++				yuyv[3] = (uint8_t)clampi(128 + ((128 * r - 107 * g - 21 * bl + 256) >> 9), 0, 255);
+++			}
+++		}
+++	}
+++}
++diff --git a/rvd/rvd_rect_cal.h b/rvd/rvd_rect_cal.h
++new file mode 100644
++index 0000000..d442d13
++--- /dev/null
+++++ b/rvd/rvd_rect_cal.h
++@@ -0,0 +1,71 @@
+++/*
+++ * rvd_rect_cal.h -- colour calibration of the [rect] view
+++ *
+++ * Applied to the rectified YUYV frame after the remap, so it touches only
+++ * what goes to the ambient-light host. Per output pixel:
+++ *
+++ *   rgb   = full-range BT.601 decode of the camera's YUYV
+++ *   n     = (rgb - black(x, y)) * gain(x, y)       per channel; black and
+++ *                                                  gain are grids, bilinear
+++ *   lin   = lut_c(n)                               per channel, 0..1
+++ *   lin'  = ccm * lin                              3x3, linear light
+++ *   out   = lin'^(1/gamma), encoded as YUV in the output range
+++ *
+++ * The calibration file is text, one keyword per line followed by numbers:
+++ *
+++ *   rectcal 1
+++ *   grid W H                 2..32 nodes; node (i, j) sits at output pixel
+++ *                            (i (ow-1)/(W-1), j (oh-1)/(H-1))
+++ *   black <W*H*3 numbers>    camera RGB of a black screen, 0..255, row-major
+++ *                            nodes, r g b per node
+++ *   gain  <W*H*3 numbers>    0.05..16
+++ *   lut_r <256 numbers>      normalised input 0..255 -> linear 0..1,
+++ *   lut_g <256 numbers>      non-decreasing
+++ *   lut_b <256 numbers>
+++ *   ccm   <9 numbers>        row-major, -8..8
+++ *   gamma <g>                1..4, the output encoding (default 2.2)
+++ *   range limited|full       output YUV range (default limited)
+++ *
+++ * Numbers may run over several lines; '#' starts a comment. Pure functions,
+++ * no I/O, unit tested on the host (tests/test_rect_cal.c).
+++ */
+++#ifndef RVD_RECT_CAL_H
+++#define RVD_RECT_CAL_H
+++
+++#include <stddef.h>
+++#include <stdint.h>
+++
+++#define RVD_CAL_GRID_MAX 32
+++
+++typedef struct {
+++	int gw, gh;
+++	float black[RVD_CAL_GRID_MAX * RVD_CAL_GRID_MAX * 3];
+++	float gain[RVD_CAL_GRID_MAX * RVD_CAL_GRID_MAX * 3];
+++	float lut[3][256];
+++	float ccm[9];
+++	float gamma;
+++	int limited; /* 1: 16..235 output, 0: 0..255 */
+++} rvd_rect_cal_params_t;
+++
+++/* Tables for one output size, all integer */
+++typedef struct {
+++	int ow, oh;
+++	int limited;
+++	int16_t *black; /* ow*oh*3, camera units x16 */
+++	uint16_t *gain; /* ow*oh*3, x256 */
+++	uint16_t lut[3][257]; /* x16 input steps, linear x4095; [256] repeats [255] */
+++	int32_t ccm[9]; /* x4096 */
+++	uint8_t enc[4096]; /* linear x4095 -> 0..255 */
+++} rvd_rect_cal_t;
+++
+++/* Parse a calibration file's text. 0, or -1 with *why set. */
+++int rvd_rect_cal_parse(const char *text, rvd_rect_cal_params_t *p, const char **why);
+++
+++/* Build tables for an ow x oh output. 0, or -1 (no memory, bad size). */
+++int rvd_rect_cal_build(rvd_rect_cal_t *c, const rvd_rect_cal_params_t *p, int ow, int oh);
+++void rvd_rect_cal_free(rvd_rect_cal_t *c);
+++
+++/* Correct a packed YUYV frame of c->ow x c->oh in place. */
+++void rvd_rect_cal_apply(const rvd_rect_cal_t *c, uint8_t *yuyv);
+++
+++#endif /* RVD_RECT_CAL_H */
++diff --git a/tests/Makefile b/tests/Makefile
++index 0b77ab4..b5b8a06 100644
++--- a/tests/Makefile
+++++ b/tests/Makefile
++@@ -29,6 +29,7 @@ TEST_SRCS = main.c test_rtp_info.c test_rsd_net.c test_rsd_conn.c test_rsd_tls_i
++             test_ivs_poll.c test_ivs_rate.c \
++             test_ivs_raw.c ../rvd/rvd_ivs_raw.c \
++             test_rect_map.c ../rvd/rvd_rect_map.c \
+++            test_rect_cal.c ../rvd/rvd_rect_cal.c \
++             test_osd_pos.c ../rvd/rvd_osd_pos.c \
++             test_osd_pool.c ../rvd/rvd_osd_pool.c \
++             test_rmd_track.c test_rmd_tracker.c
++diff --git a/tests/main.c b/tests/main.c
++index 2779ecb..619d019 100644
++--- a/tests/main.c
+++++ b/tests/main.c
++@@ -51,6 +51,7 @@ extern SUITE(ivs_poll_suite);
++ extern SUITE(ivs_rate_suite);
++ extern SUITE(ivs_raw_suite);
++ extern SUITE(rect_map_suite);
+++extern SUITE(rect_cal_suite);
++ extern SUITE(rmd_track_suite);
++ extern SUITE(rmd_tracker_suite);
++ 
++@@ -110,6 +111,7 @@ int main(int argc, char **argv)
++ 	RUN_SUITE(ivs_rate_suite);
++ 	RUN_SUITE(ivs_raw_suite);
++ 	RUN_SUITE(rect_map_suite);
+++	RUN_SUITE(rect_cal_suite);
++ 	RUN_SUITE(rmd_track_suite);
++ 	RUN_SUITE(rmd_tracker_suite);
++ 	GREATEST_MAIN_END();
++diff --git a/tests/test_ctrl.c b/tests/test_ctrl.c
++index c2f72f9..4ac1b3f 100644
++--- a/tests/test_ctrl.c
+++++ b/tests/test_ctrl.c
++@@ -389,6 +389,29 @@ int rvd_rect_set(rvd_state_t *st, double k, const double corner[4][2], const cha
++ 	return 0;
++ }
++ 
+++static char rect_cal_last[32];
+++
+++int rvd_rect_cal_cmd(rvd_state_t *st, const char *action, const char *path,
+++		     struct rvd_rect_cal_info *info, const char **why)
+++{
+++	(void)st;
+++	if (!rect_stub.running) {
+++		*why = "[rect] is not running";
+++		return -1;
+++	}
+++	if (strcmp(action, "load") && strcmp(action, "on") && strcmp(action, "off") &&
+++	    strcmp(action, "status")) {
+++		*why = "action: load [path], on, off or status";
+++		return -1;
+++	}
+++	snprintf(rect_cal_last, sizeof(rect_cal_last), "%s %s", action, path);
+++	info->loaded = true;
+++	info->enabled = strcmp(action, "off") != 0;
+++	snprintf(info->path, sizeof(info->path), "/etc/raptor-rect.cal");
+++	snprintf(info->loaded_from, sizeof(info->loaded_from), "%s", *path ? path : "/etc/raptor-rect.cal");
+++	return 0;
+++}
+++
++ int rvd_ivs_grab_raw(rvd_state_t *st, uint8_t *buf, size_t cap, uint32_t *size, uint32_t *w,
++ 		     uint32_t *h, int timeout_ms)
++ {
++@@ -1543,6 +1566,29 @@ TEST get_rect_reports_geometry(void)
++ 	PASS();
++ }
++ 
+++TEST rect_cal_passes_action_and_path(void)
+++{
+++	setup();
+++	memset(&rect_stub, 0, sizeof(rect_stub));
+++	rect_stub.running = 1;
+++	call("{\"cmd\":\"rect-cal\",\"action\":\"load\",\"path\":\"/tmp/x.cal\"}");
+++	ASSERT(strstr(resp, "\"loaded\":true") != NULL);
+++	ASSERT(strstr(resp, "\"loaded_from\":\"/tmp/x.cal\"") != NULL);
+++	ASSERT(strstr(resp, "\"path\":\"/etc/raptor-rect.cal\"") != NULL);
+++	ASSERT_STR_EQ("load /tmp/x.cal", rect_cal_last);
+++	call("{\"cmd\":\"rect-cal\",\"action\":\"off\"}");
+++	ASSERT(strstr(resp, "\"enabled\":false") != NULL);
+++	call("{\"cmd\":\"rect-cal\",\"action\":\"melt\"}");
+++	ASSERT(strstr(resp, "\"error\"") != NULL);
+++	call("{\"cmd\":\"rect-cal\"}");
+++	ASSERT(strstr(resp, "\"error\"") != NULL);
+++	rect_stub.running = 0;
+++	call("{\"cmd\":\"rect-cal\",\"action\":\"status\"}");
+++	ASSERT(strstr(resp, "not running") != NULL);
+++	teardown();
+++	PASS();
+++}
+++
++ /* ══════════════════════════════════════════════════════════════════
++  *  Suite
++  * ══════════════════════════════════════════════════════════════════ */
++@@ -1644,4 +1690,5 @@ SUITE(ctrl_suite)
++ 	RUN_TEST(set_rect_rejects_bad_input);
++ 	RUN_TEST(rect_commands_without_rect_say_so);
++ 	RUN_TEST(get_rect_reports_geometry);
+++	RUN_TEST(rect_cal_passes_action_and_path);
++ }
++diff --git a/tests/test_rect_cal.c b/tests/test_rect_cal.c
++new file mode 100644
++index 0000000..f6ad209
++--- /dev/null
+++++ b/tests/test_rect_cal.c
++@@ -0,0 +1,216 @@
+++/*
+++ * test_rect_cal.c -- colour calibration of the [rect] view
+++ */
+++
+++#include <math.h>
+++#include <stdio.h>
+++#include <stdlib.h>
+++#include <string.h>
+++
+++#include "greatest.h"
+++#include "../rvd/rvd_rect_cal.h"
+++
+++#define OW 16
+++#define OH 8
+++
+++/* A calibration file: uniform black/gain, decode LUT for gamma g_in, the
+++ * given matrix, output gamma 2.2. */
+++static char *cal_text(float black, float gain, float g_in, const float ccm[9], const char *range)
+++{
+++	size_t cap = 64 * 1024;
+++	char *t = malloc(cap);
+++	size_t n = 0;
+++	n += snprintf(t + n, cap - n, "rectcal 1\n# test\ngrid 2 2\nblack");
+++	for (int i = 0; i < 12; i++)
+++		n += snprintf(t + n, cap - n, " %g", black);
+++	n += snprintf(t + n, cap - n, "\ngain");
+++	for (int i = 0; i < 12; i++)
+++		n += snprintf(t + n, cap - n, " %g", gain);
+++	for (int c = 0; c < 3; c++) {
+++		n += snprintf(t + n, cap - n, "\nlut_%c", "rgb"[c]);
+++		for (int i = 0; i < 256; i++)
+++			n += snprintf(t + n, cap - n, " %.6f", pow(i / 255.0, g_in));
+++	}
+++	n += snprintf(t + n, cap - n, "\nccm");
+++	for (int i = 0; i < 9; i++)
+++		n += snprintf(t + n, cap - n, " %g", ccm[i]);
+++	snprintf(t + n, cap - n, "\ngamma 2.2\nrange %s\n", range);
+++	return t;
+++}
+++
+++static const float I3[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+++
+++static int build(rvd_rect_cal_t *c, const char *text)
+++{
+++	static rvd_rect_cal_params_t p;
+++	const char *why = NULL;
+++	if (rvd_rect_cal_parse(text, &p, &why) != 0) {
+++		fprintf(stderr, "parse: %s\n", why);
+++		return -1;
+++	}
+++	return rvd_rect_cal_build(c, &p, OW, OH);
+++}
+++
+++static void fill(uint8_t *f, int y, int u, int v)
+++{
+++	for (int i = 0; i < OW * OH / 2; i++) {
+++		f[4 * i] = f[4 * i + 2] = (uint8_t)y;
+++		f[4 * i + 1] = (uint8_t)u;
+++		f[4 * i + 3] = (uint8_t)v;
+++	}
+++}
+++
+++TEST identity_full_range_keeps_the_picture(void)
+++{
+++	char *t = cal_text(0, 1, 2.2f, I3, "full");
+++	rvd_rect_cal_t c;
+++	ASSERT_EQ(0, build(&c, t));
+++	const int cases[][3] = {{0, 128, 128}, {128, 128, 128}, {255, 128, 128}, {120, 90, 170}, {80, 160, 100}};
+++	for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); k++) {
+++		uint8_t f[OW * OH * 2];
+++		fill(f, cases[k][0], cases[k][1], cases[k][2]);
+++		rvd_rect_cal_apply(&c, f);
+++		ASSERT_IN_RANGE(cases[k][0], f[0], 3);
+++		ASSERT_IN_RANGE(cases[k][1], f[1], 3);
+++		ASSERT_IN_RANGE(cases[k][2], f[3], 3);
+++	}
+++	rvd_rect_cal_free(&c);
+++	free(t);
+++	PASS();
+++}
+++
+++TEST limited_range_puts_black_at_16_and_white_at_235(void)
+++{
+++	char *t = cal_text(0, 1, 2.2f, I3, "limited");
+++	rvd_rect_cal_t c;
+++	ASSERT_EQ(0, build(&c, t));
+++	uint8_t f[OW * OH * 2];
+++	fill(f, 0, 128, 128);
+++	rvd_rect_cal_apply(&c, f);
+++	ASSERT_EQ(16, f[0]);
+++	ASSERT_IN_RANGE(128, f[1], 1);
+++	fill(f, 255, 128, 128);
+++	rvd_rect_cal_apply(&c, f);
+++	ASSERT_EQ(235, f[0]);
+++	ASSERT_IN_RANGE(128, f[3], 1);
+++	rvd_rect_cal_free(&c);
+++	free(t);
+++	PASS();
+++}
+++
+++TEST black_level_and_gain_stretch_the_measured_range(void)
+++{
+++	/* the camera sees black as 20 and white as 220: gain 255/200 */
+++	char *t = cal_text(20, 255.0f / 200, 2.2f, I3, "full");
+++	rvd_rect_cal_t c;
+++	ASSERT_EQ(0, build(&c, t));
+++	uint8_t f[OW * OH * 2];
+++	fill(f, 20, 128, 128);
+++	rvd_rect_cal_apply(&c, f);
+++	ASSERT_IN_RANGE(0, f[0], 1);
+++	fill(f, 220, 128, 128);
+++	rvd_rect_cal_apply(&c, f);
+++	ASSERT_IN_RANGE(255, f[0], 2);
+++	fill(f, 10, 128, 128); /* below black: clamps, no wrap */
+++	rvd_rect_cal_apply(&c, f);
+++	ASSERT_EQ(0, f[0]);
+++	rvd_rect_cal_free(&c);
+++	free(t);
+++	PASS();
+++}
+++
+++TEST gain_grid_is_interpolated_across_the_frame(void)
+++{
+++	/* gain 1 on the left nodes, 0.5 on the right */
+++	char *t = cal_text(0, 1, 1.0f, I3, "full");
+++	char *g = strstr(t, "gain") + 4;
+++	/* nodes (0,0) (1,0) (0,1) (1,1), r g b each */
+++	const char *gains = " 1 1 1 .5 .5 .5 1 1 1 .5 .5 .5";
+++	char *end = strchr(g, '\n');
+++	memmove(g + strlen(gains), end, strlen(end) + 1);
+++	memcpy(g, gains, strlen(gains));
+++	rvd_rect_cal_t c;
+++	ASSERT_EQ(0, build(&c, t));
+++	uint8_t f[OW * OH * 2];
+++	fill(f, 200, 128, 128);
+++	rvd_rect_cal_apply(&c, f);
+++	/* gamma 1 in, 2.2 out: left keeps 200's linear value; right halves it */
+++	int left = f[0], right = f[OW * 2 - 2];
+++	ASSERT(left > right);
+++	double want_right = 255 * pow(200 / 255.0 * 0.5, 1 / 2.2);
+++	ASSERT_IN_RANGE((int)lround(want_right), right, 3);
+++	rvd_rect_cal_free(&c);
+++	free(t);
+++	PASS();
+++}
+++
+++TEST matrix_swaps_red_and_blue(void)
+++{
+++	const float swap[9] = {0, 0, 1, 0, 1, 0, 1, 0, 0};
+++	char *t = cal_text(0, 1, 2.2f, swap, "full");
+++	rvd_rect_cal_t c;
+++	ASSERT_EQ(0, build(&c, t));
+++	uint8_t f[OW * OH * 2];
+++	/* pure-ish red: y 76, u 85, v 255 (full-range BT.601 of 255,0,0) */
+++	fill(f, 76, 85, 255);
+++	rvd_rect_cal_apply(&c, f);
+++	/* blue out: y 29, u 255, v 107 */
+++	ASSERT_IN_RANGE(29, f[0], 4);
+++	ASSERT(f[1] > 220);
+++	ASSERT(f[3] < 130);
+++	rvd_rect_cal_free(&c);
+++	free(t);
+++	PASS();
+++}
+++
+++TEST parse_rejects_bad_files(void)
+++{
+++	static rvd_rect_cal_params_t p;
+++	const char *why = NULL;
+++	char *t = cal_text(0, 1, 2.2f, I3, "full");
+++	ASSERT_EQ(0, rvd_rect_cal_parse(t, &p, &why));
+++	ASSERT_EQ(2, p.gw);
+++	ASSERT_EQ(0, p.limited);
+++
+++	ASSERT_EQ(-1, rvd_rect_cal_parse("grid 2 2\n", &p, &why)); /* no magic */
+++	ASSERT_EQ(-1, rvd_rect_cal_parse("rectcal 2\n", &p, &why));
+++	ASSERT_EQ(-1, rvd_rect_cal_parse("rectcal 1\ngrid 2 2\n", &p, &why)); /* incomplete */
+++	ASSERT(strstr(why, "incomplete") != NULL);
+++	ASSERT_EQ(-1, rvd_rect_cal_parse("rectcal 1\ngrid 40 2\n", &p, &why));
+++	ASSERT_EQ(-1, rvd_rect_cal_parse("rectcal 1\nblack 1\n", &p, &why)); /* before grid */
+++
+++	char *bad = strdup(t);
+++	char *l = strstr(bad, "lut_g") + 6; /* make the first two entries decrease */
+++	l[2] = '5'; /* 0.500000, above the next entry */
+++	ASSERT_EQ(-1, rvd_rect_cal_parse(bad, &p, &why));
+++	free(bad);
+++
+++	bad = strdup(t);
+++	memcpy(strstr(bad, "range full"), "range fuzz", 10);
+++	ASSERT_EQ(-1, rvd_rect_cal_parse(bad, &p, &why));
+++	free(bad);
+++
+++	bad = strdup(t);
+++	memcpy(strstr(bad, "gamma 2.2"), "gamma 9.2", 9);
+++	ASSERT_EQ(-1, rvd_rect_cal_parse(bad, &p, &why));
+++	free(bad);
+++
+++	/* truncated numbers */
+++	bad = strdup(t);
+++	*strstr(bad, "\nccm") = '\0';
+++	strcat(bad, "\nccm 1 0 0\n");
+++	ASSERT_EQ(-1, rvd_rect_cal_parse(bad, &p, &why));
+++	free(bad);
+++	free(t);
+++	PASS();
+++}
+++
+++SUITE(rect_cal_suite)
+++{
+++	RUN_TEST(identity_full_range_keeps_the_picture);
+++	RUN_TEST(limited_range_puts_black_at_16_and_white_at_235);
+++	RUN_TEST(black_level_and_gain_stretch_the_measured_range);
+++	RUN_TEST(gain_grid_is_interpolated_across_the_frame);
+++	RUN_TEST(matrix_swaps_red_and_blue);
+++	RUN_TEST(parse_rejects_bad_files);
+++}
+diff --git a/package/thingino-raptor/files/raptor.webui.json b/package/thingino-raptor/files/raptor.webui.json
+index 67d14a4..db0672b 100644
+--- a/package/thingino-raptor/files/raptor.webui.json
++++ b/package/thingino-raptor/files/raptor.webui.json
+@@ -115,6 +115,8 @@
+     "/streamer-substream.html",
+     "/streamer-image.html",
+     "/streamer-hyperion.html",
++    "/streamer-hyperion-cal.html",
++    "/hyperion-pattern.html",
+     "/streamer-osd.html",
+     "/streamer-sensor.html",
+     "/config-audio.html",
+diff --git a/package/thingino-raptor/files/www/a/hyperion-cal.js b/package/thingino-raptor/files/www/a/hyperion-cal.js
+new file mode 100644
+index 0000000..e090e18
+--- /dev/null
++++ b/package/thingino-raptor/files/www/a/hyperion-cal.js
+@@ -0,0 +1,309 @@
++/**
++ * Colour calibration maths for raptor's [rect] view (see rvd_rect_cal.h).
++ * Measurements are camera frames of full-screen TV patterns; the fit gives a
++ * calibration file that makes the view show each pattern's own code values,
++ * as Hyperion decodes them. Pure functions; loads in Node for tests.
++ */
++(function (root, factory) {
++  "use strict";
++  if (typeof module === "object" && module.exports) module.exports = factory();
++  else root.HyperionCal = factory();
++})(typeof self !== "undefined" ? self : this, function () {
++  "use strict";
++
++  const GAMMA = 2.2;
++  const GRID = [16, 9];
++
++  const grey = (v) => [v, v, v];
++  /** The patterns, in the order the wizard shows them. */
++  const PATTERNS = [
++    { id: "black", name: "Black", rgb: grey(0) },
++    { id: "white", name: "White", rgb: grey(255) },
++    ...[32, 64, 96, 128, 160, 192, 224].map((v) => ({ id: `grey${v}`, name: `Grey ${v}`, rgb: grey(v) })),
++    { id: "red", name: "Red", rgb: [255, 0, 0] },
++    { id: "green", name: "Green", rgb: [0, 255, 0] },
++    { id: "blue", name: "Blue", rgb: [0, 0, 255] },
++    { id: "cyan", name: "Cyan", rgb: [0, 255, 255] },
++    { id: "magenta", name: "Magenta", rgb: [255, 0, 255] },
++    { id: "yellow", name: "Yellow", rgb: [255, 255, 0] },
++    { id: "red50", name: "Dark red", rgb: [160, 0, 0] },
++    { id: "green50", name: "Dark green", rgb: [0, 160, 0] },
++    { id: "blue50", name: "Dark blue", rgb: [0, 0, 160] },
++    { id: "orange", name: "Orange", rgb: [255, 128, 0] },
++    { id: "skin", name: "Skin", rgb: [224, 172, 140] },
++  ];
++
++  const toLin = (v) => Math.pow(Math.min(Math.max(v, 0), 255) / 255, GAMMA);
++  const fromLin = (l, g = GAMMA) => 255 * Math.pow(Math.min(Math.max(l, 0), 1), 1 / g);
++
++  /** Packed YUYV (camera, full-range BT.601) -> Float32Array RGB, w*h*3. */
++  function decodeYUYV(buf, w, h, limited = false) {
++    const out = new Float32Array(w * h * 3);
++    for (let i = 0; i < (w * h) / 2; i++) {
++      const u = buf[4 * i + 1] - 128, v = buf[4 * i + 3] - 128;
++      for (let k = 0; k < 2; k++) {
++        let y = buf[4 * i + 2 * k];
++        let r, g, b;
++        if (limited) {
++          y = (y - 16) * 1.164;
++          r = y + 1.596 * v;
++          g = y - 0.392 * u - 0.813 * v;
++          b = y + 2.017 * u;
++        } else {
++          r = y + 1.402 * v;
++          g = y - 0.344136 * u - 0.714136 * v;
++          b = y + 1.772 * u;
++        }
++        const p = (2 * i + k) * 3;
++        out[p] = Math.min(255, Math.max(0, r));
++        out[p + 1] = Math.min(255, Math.max(0, g));
++        out[p + 2] = Math.min(255, Math.max(0, b));
++      }
++    }
++    return out;
++  }
++
++  /** Mean of several RGB images. */
++  function average(images) {
++    const out = new Float32Array(images[0].length);
++    images.forEach((im) => im.forEach((v, i) => (out[i] += v)));
++    return out.map((v) => v / images.length);
++  }
++
++  /** Mean RGB over the image, skipping a margin (fraction of each side). */
++  function meanRGB(img, w, h, margin = 0.05) {
++    const x0 = Math.floor(w * margin), x1 = Math.ceil(w * (1 - margin));
++    const y0 = Math.floor(h * margin), y1 = Math.ceil(h * (1 - margin));
++    const s = [0, 0, 0];
++    let n = 0;
++    for (let y = y0; y < y1; y++)
++      for (let x = x0; x < x1; x++) {
++        for (let c = 0; c < 3; c++) s[c] += img[(y * w + x) * 3 + c];
++        n++;
++      }
++    return s.map((v) => v / n);
++  }
++
++  /** Per grid node mean around the node (a cell-sized box), RGB. */
++  function gridMeans(img, w, h, gw, gh) {
++    const out = new Float32Array(gw * gh * 3);
++    const hx = (w - 1) / (gw - 1) / 2, hy = (h - 1) / (gh - 1) / 2;
++    for (let j = 0; j < gh; j++)
++      for (let i = 0; i < gw; i++) {
++        const cx = (i * (w - 1)) / (gw - 1), cy = (j * (h - 1)) / (gh - 1);
++        const s = [0, 0, 0];
++        let n = 0;
++        for (let y = Math.max(0, Math.round(cy - hy)); y <= Math.min(h - 1, Math.round(cy + hy)); y++)
++          for (let x = Math.max(0, Math.round(cx - hx)); x <= Math.min(w - 1, Math.round(cx + hx)); x++) {
++            for (let c = 0; c < 3; c++) s[c] += img[(y * w + x) * 3 + c];
++            n++;
++          }
++        for (let c = 0; c < 3; c++) out[(j * gw + i) * 3 + c] = s[c] / n;
++      }
++    return out;
++  }
++
++  /** Bilinear grid value at pixel (x, y), as rvd_rect_cal.c does. */
++  function gridAt(grid, gw, gh, w, h, x, y, c) {
++    const gx = (x * (gw - 1)) / (w - 1), gy = (y * (gh - 1)) / (h - 1);
++    const i0 = Math.min(Math.floor(gx), gw - 2), j0 = Math.min(Math.floor(gy), gh - 2);
++    const fx = gx - i0, fy = gy - j0;
++    const a = grid[(j0 * gw + i0) * 3 + c], b = grid[(j0 * gw + i0 + 1) * 3 + c];
++    const d = grid[((j0 + 1) * gw + i0) * 3 + c], e = grid[((j0 + 1) * gw + i0 + 1) * 3 + c];
++    return (a * (1 - fx) + b * fx) * (1 - fy) + (d * (1 - fx) + e * fx) * fy;
++  }
++
++  function percentile(arr, p) {
++    const s = Array.from(arr).sort((a, b) => a - b);
++    return s[Math.min(s.length - 1, Math.max(0, Math.round((s.length - 1) * p)))];
++  }
++
++  /** Flat-field normalisation of one image: (x - black) * gain, clamped. */
++  function normalise(img, cal, w, h) {
++    const out = new Float32Array(img.length);
++    for (let y = 0; y < h; y++)
++      for (let x = 0; x < w; x++)
++        for (let c = 0; c < 3; c++) {
++          const i = (y * w + x) * 3 + c;
++          const b = gridAt(cal.black, cal.gw, cal.gh, w, h, x, y, c);
++          const g = gridAt(cal.gain, cal.gw, cal.gh, w, h, x, y, c);
++          out[i] = Math.min(255, Math.max(0, (img[i] - b) * g));
++        }
++    return out;
++  }
++
++  /** Piecewise-linear, non-decreasing interpolation of y(x) through points. */
++  function monotoneLerp(points, x) {
++    if (x <= points[0][0]) return points[0][1];
++    for (let k = 1; k < points.length; k++)
++      if (x <= points[k][0]) {
++        const [x0, y0] = points[k - 1], [x1, y1] = points[k];
++        return x1 > x0 ? y0 + ((y1 - y0) * (x - x0)) / (x1 - x0) : y1;
++      }
++    const [xa, ya] = points[points.length - 2], [xb, yb] = points[points.length - 1];
++    return xb > xa ? yb + ((yb - ya) * (x - xb)) / (xb - xa) : yb; // extend the last slope
++  }
++
++  /** Solve a small dense system by Gaussian elimination; null if singular. */
++  function solve(A, b) {
++    const n = b.length, a = A.map((r, i) => [...r, b[i]]);
++    for (let c = 0; c < n; c++) {
++      let p = c;
++      for (let r = c + 1; r < n; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
++      if (Math.abs(a[p][c]) < 1e-12) return null;
++      [a[c], a[p]] = [a[p], a[c]];
++      for (let r = 0; r < n; r++) {
++        if (r === c) continue;
++        const f = a[r][c] / a[c][c];
++        for (let j = c; j <= n; j++) a[r][j] -= f * a[c][j];
++      }
++    }
++    return a.map((r, i) => r[n] / r[i]);
++  }
++
++  /**
++   * 3x3 matrix M with rows summing to 1 (greys stay grey) minimising
++   * sum |M l - t|^2 + lambda |M - I|^2 over the samples.
++   */
++  function fitCCM(samples, lambda) {
++    const M = [];
++    for (let r = 0; r < 3; r++) {
++      // normal equations with a Lagrange multiplier for m . 1 = 1
++      const A = [[0, 0, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1], [1, 1, 1, 0]];
++      const b = [0, 0, 0, 1];
++      samples.forEach(({ l, t }) => {
++        for (let i = 0; i < 3; i++) {
++          for (let j = 0; j < 3; j++) A[i][j] += 2 * l[i] * l[j];
++          b[i] += 2 * l[i] * t[r];
++        }
++      });
++      for (let i = 0; i < 3; i++) {
++        A[i][i] += 2 * lambda;
++        if (i === r) b[i] += 2 * lambda;
++      }
++      const x = solve(A, b);
++      if (!x) return null;
++      M.push(x.slice(0, 3));
++    }
++    return M.flat();
++  }
++
++  const applyCCM = (m, l) => [0, 1, 2].map((r) => m[3 * r] * l[0] + m[3 * r + 1] * l[1] + m[3 * r + 2] * l[2]);
++
++  /**
++   * Fit a calibration from measurements: {patternId: RGB image (camera,
++   * full-range decode, w*h*3)}. Needs black, white and the greys; colours
++   * are optional (no colour matrix without them). Returns
++   * {cal, report} or throws with a reason a person can act on.
++   */
++  function fit(meas, w, h, opts = {}) {
++    const [gw, gh] = opts.grid || GRID;
++    const need = PATTERNS.filter((p) => p.id === "black" || p.id === "white" || p.id.startsWith("grey"));
++    need.forEach((p) => {
++      if (!meas[p.id]) throw new Error(`missing measurement: ${p.name}`);
++    });
++    const black = gridMeans(meas.black, w, h, gw, gh);
++    const white = gridMeans(meas.white, w, h, gw, gh);
++    const span = black.map((b, i) => white[i] - b);
++    // Reference span per channel: a bright node, so most of the screen is lifted to it
++    const ref = [0, 1, 2].map((c) => percentile(span.filter((_, i) => i % 3 === c), 0.9));
++    ref.forEach((r, c) => {
++      if (!(r >= 24))
++        throw new Error(`white and black look the same on the ${"RGB"[c]} channel: is the TV showing the patterns, and the corners on the screen?`);
++    });
++    const gain = span.map((s, i) => (s < 8 ? 1 : Math.min(16, Math.max(0.05, ref[i % 3] / s))));
++    const cal = { gw, gh, black: Array.from(black), gain, gamma: GAMMA, range: opts.range || "limited" };
++
++    // Tone: normalised grey level -> the code value shown, per channel
++    const greys = PATTERNS.filter((p) => p.rgb[0] === p.rgb[1] && p.rgb[1] === p.rgb[2] && meas[p.id]);
++    const nm = {};
++    Object.keys(meas).forEach((id) => (nm[id] = meanRGB(normalise(meas[id], cal, w, h), w, h)));
++    const codeOf = [0, 1, 2].map((c) => {
++      const pts = greys.map((p) => [nm[p.id][c], p.rgb[c]]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
++      // non-decreasing in both: a level that reads below a darker one is merged
++      const mono = [];
++      pts.forEach(([x, y]) => {
++        if (mono.length && x <= mono[mono.length - 1][0]) mono[mono.length - 1][1] = Math.max(mono[mono.length - 1][1], y);
++        else mono.push([x, Math.max(y, mono.length ? mono[mono.length - 1][1] : 0)]);
++      });
++      if (mono.length < 3) throw new Error("the grey steps are not distinguishable: check the room light and exposure");
++      const t = [];
++      for (let n = 0; n < 256; n++) t.push(Math.min(255, Math.max(0, monotoneLerp(mono, n))));
++      for (let n = 1; n < 256; n++) t[n] = Math.max(t[n], t[n - 1]);
++      return t;
++    });
++
++    // Colours mix in the TV's light, so the matrix works in linear light;
++    // the TV's gamma is not known, so pick the one the colours fit best.
++    // Greys come out exact at any gamma (the output is encoded with it too).
++    const measured = PATTERNS.filter((p) => nm[p.id]);
++    const colours = measured.filter((p) => !(p.rgb[0] === p.rgb[1] && p.rgb[1] === p.rgb[2]));
++    const tryGamma = (g) => {
++      const lut = codeOf.map((t) => t.map((v) => Math.pow(v / 255, g)));
++      const linOf = (rgb) => rgb.map((v, c) => {
++        const k = Math.min(255, Math.max(0, v)), i = Math.floor(k), f = k - i;
++        return lut[c][i] + (lut[c][Math.min(255, i + 1)] - lut[c][i]) * f;
++      });
++      const tl = (rgb) => rgb.map((v) => Math.pow(v / 255, g));
++      let ccm = [1, 0, 0, 0, 1, 0, 0, 0, 1];
++      if (colours.length >= 3) {
++        const m = fitCCM(measured.map((p) => ({ l: linOf(nm[p.id]), t: tl(p.rgb) })), opts.lambda ?? 0.001);
++        if (m && m.every((v) => Math.abs(v) <= 4)) ccm = m;
++      }
++      const out = (p) => applyCCM(ccm, linOf(nm[p.id])).map((l) => 255 * Math.pow(Math.min(1, Math.max(0, l)), 1 / g));
++      const e = measured.reduce((s, p) => s + err(out(p), p.rgb), 0) / measured.length;
++      return { g, lut, ccm, out, e };
++    };
++    let best = tryGamma(GAMMA);
++    if (colours.length >= 3)
++      for (let g = 1.8; g <= 3.0001; g += 0.05) {
++        const r = tryGamma(Math.round(g * 100) / 100);
++        if (r.e < best.e) best = r;
++      }
++    cal.lut = best.lut;
++    cal.ccm = best.ccm;
++    cal.gamma = best.g;
++
++    const report = measured.map((p) => ({
++      id: p.id,
++      name: p.name,
++      target: p.rgb,
++      before: meanRGB(simulateHyperionRaw(meas[p.id]), w, h),
++      after: best.out(p),
++    }));
++    return { cal, report };
++  }
++
++  /** What Hyperion decodes from the raw (uncalibrated) camera view. */
++  function simulateHyperionRaw(img) {
++    // the camera sends full range; Hyperion decodes it as limited range
++    return img.map((v) => Math.min(255, Math.max(0, (v - 16) * 1.164)));
++  }
++
++  /** Mean colour error in code values: [r, g, b] -> scalar. */
++  const err = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
++
++  const num = (v) => {
++    const s = (Math.round(v * 1e5) / 1e5).toString();
++    return s === "-0" ? "0" : s;
++  };
++
++  /** The calibration file rvd reads. */
++  function serialize(cal, comment) {
++    const lines = ["rectcal 1"];
++    if (comment) lines.push(`# ${String(comment).replace(/[\r\n]+/g, " ")}`);
++    lines.push(`grid ${cal.gw} ${cal.gh}`);
++    const rows = (key, arr, per) => {
++      lines.push(key);
++      for (let i = 0; i < arr.length; i += per) lines.push(Array.from(arr.slice(i, i + per), num).join(" "));
++    };
++    rows("black", cal.black.map((v) => Math.min(255, Math.max(0, v))), cal.gw * 3);
++    rows("gain", cal.gain, cal.gw * 3);
++    ["r", "g", "b"].forEach((c, k) => rows(`lut_${c}`, cal.lut[k].map((v) => Math.min(1, Math.max(0, v))), 16));
++    lines.push(`ccm ${cal.ccm.map(num).join(" ")}`);
++    lines.push(`gamma ${cal.gamma}`, `range ${cal.range}`);
++    return lines.join("\n") + "\n";
++  }
++
++  return { PATTERNS, GRID, decodeYUYV, average, meanRGB, gridMeans, normalise, fit, fitCCM, serialize, err, toLin, fromLin };
++});
+diff --git a/package/thingino-raptor/files/www/a/hyperion-pattern.js b/package/thingino-raptor/files/www/a/hyperion-pattern.js
+new file mode 100644
+index 0000000..d100c15
+--- /dev/null
++++ b/package/thingino-raptor/files/www/a/hyperion-pattern.js
+@@ -0,0 +1,114 @@
++/**
++ * Full-screen calibration patterns for the Webcam / Hyperion wizard.
++ * Synced: follows the wizard through /x/json-hyperion.cgi?a=pattern and
++ * acknowledges each pattern once it is on screen. ?manual=1: a slideshow
++ * stepped with the arrow keys, Enter or a tap.
++ */
++(function () {
++  "use strict";
++
++  const CGI = "/x/json-hyperion.cgi";
++  const P = window.HyperionCal.PATTERNS;
++  const field = document.getElementById("field");
++  const msg = document.getElementById("msg");
++  const label = document.getElementById("label");
++  const manual = /[?&]manual=1/.test(location.search);
++  let started = false, seq = -1, index = 0, labelTimer = 0, wake = null;
++
++  const say = (html) => {
++    msg.innerHTML = html;
++    msg.style.display = html ? "flex" : "none";
++  };
++
++  function show(id) {
++    const p = P.find((x) => x.id === id);
++    field.style.background = p ? `rgb(${p.rgb.join(",")})` : "#000";
++    return p;
++  }
++
++  function flashLabel(text) {
++    label.textContent = text;
++    label.style.display = "block";
++    clearTimeout(labelTimer);
++    labelTimer = setTimeout(() => (label.style.display = "none"), 1500);
++  }
++
++  async function keepAwake() {
++    try {
++      if (navigator.wakeLock) wake = await navigator.wakeLock.request("screen");
++    } catch (e) {
++      /* not offered: the TV's own screen saver may cut in */
++    }
++  }
++  document.addEventListener("visibilitychange", () => {
++    if (started && document.visibilityState === "visible") keepAwake();
++  });
++
++  async function poll() {
++    try {
++      const res = await fetch(`${CGI}?a=pattern`, { cache: "no-store" });
++      if (res.status === 401 || res.status === 403 || res.redirected) {
++        say('<div><b>Log in to the camera in this browser first</b>, then reload this page.<br><a href="/">Log in</a></div>');
++        return setTimeout(poll, 3000);
++      }
++      const d = await res.json();
++      if (d.seq !== seq) {
++        seq = d.seq;
++        show(d.id);
++        // two frames to paint, then a little for the display itself
++        requestAnimationFrame(() =>
++          requestAnimationFrame(() =>
++            setTimeout(() => {
++              fetch(CGI, {
++                method: "POST",
++                headers: { "Content-Type": "application/x-hyperion-form" },
++                body: `a=pattern-ack&seq=${seq}`,
++              }).catch(() => {});
++            }, 150),
++          ),
++        );
++      }
++      say("");
++    } catch (e) {
++      say("<div>Cannot reach the camera. Retrying…</div>");
++    }
++    setTimeout(poll, 250);
++  }
++
++  function step(d) {
++    index = (index + d + P.length) % P.length;
++    show(P[index].id);
++    flashLabel(`${index + 1}/${P.length} ${P[index].name}`);
++  }
++
++  async function start() {
++    if (started) return;
++    started = true;
++    try {
++      await document.documentElement.requestFullscreen?.();
++    } catch (e) {
++      /* some TV browsers are full screen already */
++    }
++    keepAwake();
++    if (manual) {
++      say("");
++      step(0);
++    } else {
++      say("<div>Waiting for the wizard…</div>");
++      poll();
++    }
++  }
++
++  say(
++    manual
++      ? "<div><b>Calibration patterns, manual mode.</b><br>Press OK or click to start, then arrows (or a tap) step through them.</div>"
++      : "<div><b>Calibration pattern screen.</b><br>Press OK or click to go full screen. The wizard on the camera page drives it from there.</div>",
++  );
++  document.addEventListener("keydown", (ev) => {
++    if (!started) return ev.key === "Enter" || ev.key === " " ? start() : undefined;
++    if (!manual) return;
++    if (ev.key === "ArrowRight" || ev.key === "ArrowDown" || ev.key === "Enter" || ev.key === " ") step(1);
++    else if (ev.key === "ArrowLeft" || ev.key === "ArrowUp") step(-1);
++  });
++  document.addEventListener("click", () => (started ? manual && step(1) : start()));
++})();
+diff --git a/package/thingino-raptor/files/www/a/hyperion-wizard.js b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+new file mode 100644
+index 0000000..0160844
+--- /dev/null
++++ b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+@@ -0,0 +1,363 @@
++/**
++ * Hyperion colour calibration wizard: shows patterns on the TV (pattern
++ * screen or by hand), measures the raw [rect] view for each, fits a
++ * calibration (/a/hyperion-cal.js), tries it live, verifies it, and saves
++ * or discards it.
++ */
++(function () {
++  "use strict";
++
++  const CGI = "/x/json-hyperion.cgi";
++  const C = window.HyperionCal;
++  const $ = (id) => document.getElementById(id);
++  const VERIFY = ["black", "white", "grey64", "grey128", "red", "green", "blue", "yellow", "skin"];
++
++  let W = 160, H = 90;
++  let initial = null; // {calEnabled, aeIt, calSaved}
++  let seq = Math.floor(Math.random() * 50000);
++  let aborted = false, busy = false, liveOn = true;
++  let mode = "sync";
++  let clickResolve = null;
++
++  /* ── plumbing ── */
++
++  function alertBox(kind, text) {
++    const a = $("hc-alert");
++    if (!text) return a.classList.add("d-none");
++    a.className = `alert alert-${kind}`;
++    a.textContent = text;
++  }
++
++  function step(name) {
++    document.querySelectorAll(".hc-step").forEach((s) => s.classList.toggle("active", s.dataset.step === name));
++  }
++
++  async function post(fields) {
++    const res = await fetch(CGI, {
++      method: "POST",
++      headers: { "Content-Type": "application/x-hyperion-form" },
++      body: new URLSearchParams(fields).toString(),
++    });
++    const d = await res.json().catch(() => ({}));
++    if (!res.ok || d.status !== "ok") throw new Error(d.reason || `HTTP ${res.status}`);
++    return d;
++  }
++
++  async function status() {
++    const res = await fetch(CGI, { cache: "no-store" });
++    if (!res.ok) throw new Error(`HTTP ${res.status}`);
++    return res.json();
++  }
++
++  async function frames(n) {
++    const res = await fetch(`${CGI}?a=frames&n=${n}`, { cache: "no-store" });
++    if (!res.ok) throw new Error(`frames: HTTP ${res.status}`);
++    const buf = new Uint8Array(await res.arrayBuffer());
++    const size = W * H * 2, out = [];
++    for (let i = 0; i + size <= buf.length; i += size) out.push(buf.subarray(i, i + size));
++    if (!out.length) throw new Error("no frames from the camera: is [rect] running?");
++    return out;
++  }
++
++  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
++  const checkAbort = () => {
++    if (aborted) throw new Error("cancelled");
++  };
++
++  /** Mean raw image (camera's full-range decode) of n frames. */
++  async function rawImage(n) {
++    return C.average((await frames(n)).map((f) => C.decodeYUYV(f, W, H, false)));
++  }
++
++  /* ── live view: what Hyperion decodes (limited range) ── */
++
++  async function live() {
++    if (liveOn && !busy && !document.hidden) {
++      try {
++        const [f] = await frames(1);
++        const rgb = C.decodeYUYV(f, W, H, true);
++        const cv = $("hc-live"), ctx = cv.getContext("2d");
++        cv.width = W;
++        cv.height = H;
++        const img = ctx.createImageData(W, H);
++        for (let i = 0; i < W * H; i++) {
++          img.data.set([rgb[3 * i], rgb[3 * i + 1], rgb[3 * i + 2], 255], 4 * i);
++        }
++        ctx.putImageData(img, 0, 0);
++      } catch (e) {
++        /* the next tick tries again */
++      }
++    }
++    setTimeout(live, 700);
++  }
++
++  /* ── patterns ── */
++
++  function patternRows(states) {
++    const tb = $("hc-patterns").tBodies[0];
++    tb.innerHTML = "";
++    C.PATTERNS.forEach((p) => {
++      const tr = tb.insertRow();
++      tr.insertCell().innerHTML = `<span class="hc-sw" style="background:rgb(${p.rgb})"></span>`;
++      tr.insertCell().textContent = p.name;
++      tr.insertCell().textContent = states[p.id] || "";
++    });
++  }
++  const pstate = {};
++
++  async function show(p) {
++    $("hc-now").innerHTML = `<span class="hc-sw" style="background:rgb(${p.rgb})"></span> ${p.name}`;
++    if (mode === "manual") {
++      $("hc-hint").textContent = `Show “${p.name}” full screen on the TV, then press Measure.`;
++      $("hc-measure").classList.remove("d-none");
++      await new Promise((r) => (clickResolve = r));
++      $("hc-measure").classList.add("d-none");
++      checkAbort();
++      return;
++    }
++    $("hc-hint").textContent = "Waiting for the pattern screen to show it…";
++    seq = (seq + 1) % 99999;
++    await post({ a: "pattern", id: p.id, seq });
++    const t0 = Date.now();
++    for (;;) {
++      checkAbort();
++      const d = await (await fetch(`${CGI}?a=pattern`, { cache: "no-store" })).json();
++      if (d.ack === seq) return;
++      if (Date.now() - t0 > 12000)
++        throw new Error("The pattern screen is not answering. Is it open, full screen, and logged in to the camera?");
++      await sleep(200);
++    }
++  }
++
++  /** Wait until the camera's view stops changing (and has changed from the
++   * previous pattern), then average 8 frames. */
++  async function settleAndMeasure(prevMean) {
++    $("hc-hint").textContent = "Measuring…";
++    const t0 = Date.now(), hist = [];
++    for (;;) {
++      checkAbort();
++      const m = C.meanRGB(await rawImage(2), W, H);
++      hist.push(m);
++      const n = hist.length, dt = Date.now() - t0;
++      const steady = n >= 3 && C.err(hist[n - 1], hist[n - 2]) < 2 && C.err(hist[n - 2], hist[n - 3]) < 2;
++      const changed = !prevMean || C.err(m, prevMean) > 3;
++      if (steady && dt > 600 && (changed || dt > 6000 || mode === "manual")) break;
++      if (dt > 20000)
++        throw new Error(
++          steady ? "The camera does not see the pattern change. Is it on the TV, inside the corners?"
++                 : "The picture keeps changing. Is something moving in front of the TV, or the TV still adjusting?",
++        );
++      await sleep(150);
++    }
++    return rawImage(8);
++  }
++
++  /* ── exposure: white must not clip ── */
++
++  async function exposure() {
++    const white = C.PATTERNS.find((p) => p.id === "white");
++    $("hc-now").textContent = "Exposure";
++    await show(white);
++    let it = initial.aeIt;
++    for (let i = 0; i < 8; i++) {
++      const img = await settleAndMeasure(null);
++      const peaks = [];
++      for (let k = 0; k < W * H; k++) peaks.push(Math.max(img[3 * k], img[3 * k + 1], img[3 * k + 2]));
++      peaks.sort((a, b) => a - b);
++      const p99 = peaks[Math.floor(peaks.length * 0.99)];
++      $("hc-hint").textContent = `White peaks at ${Math.round(p99)} with exposure ${it}.`;
++      let next = it;
++      if (p99 > 245) next = Math.round(it * 0.7);
++      else if (p99 < 200) next = Math.round(it * Math.min(1.6, Math.pow(225 / Math.max(p99, 20), 2)));
++      next = Math.min(1124, Math.max(4, next));
++      if (next === it) break;
++      it = next;
++      await post({ a: "image", key: "ae_it", value: it });
++      await sleep(400);
++    }
++    return it;
++  }
++
++  /* ── run ── */
++
++  async function run() {
++    aborted = false;
++    busy = true;
++    alertBox();
++    const st = await status();
++    if (!st.rect) throw new Error("The straightened view ([rect]) is not running; set it up on the Webcam / Hyperion page first.");
++    W = st.rect.width;
++    H = st.rect.height;
++    initial = { calEnabled: !!(st.cal && st.cal.enabled), aeIt: st.image.ae_it, calSaved: st.cal_saved };
++    if (!initial.aeIt) throw new Error("Fixed exposure (ae_it) is not set; the calibration needs it.");
++    step("measure");
++    patternRows(pstate);
++    await post({ a: "cal", action: "off" });
++
++    const total = C.PATTERNS.length + VERIFY.length + 1;
++    let done = 0;
++    const tick = () => ($("hc-progress").style.width = `${(100 * ++done) / total}%`);
++
++    const it = await exposure();
++    tick();
++
++    const meas = {};
++    let prev = null;
++    for (const p of C.PATTERNS) {
++      pstate[p.id] = "…";
++      patternRows(pstate);
++      await show(p);
++      meas[p.id] = await settleAndMeasure(prev);
++      prev = C.meanRGB(meas[p.id], W, H);
++      pstate[p.id] = "✓";
++      patternRows(pstate);
++      tick();
++    }
++
++    $("hc-now").textContent = "Fitting";
++    $("hc-hint").textContent = "";
++    const { cal, report } = C.fit(meas, W, H);
++    const text = C.serialize(cal, `wizard ${new Date().toISOString()} ae_it ${it} tv_gamma ${cal.gamma}`);
++    const res = await fetch(`${CGI}?a=cal-test`, {
++      method: "POST",
++      headers: { "Content-Type": "application/x-hyperion-cal" },
++      body: text,
++    });
++    const d = await res.json().catch(() => ({}));
++    if (!res.ok || d.status !== "ok") throw new Error(`The camera refused the calibration: ${d.reason || res.status}`);
++
++    // verify on the corrected view, decoded as Hyperion decodes it
++    const after = {};
++    prev = null;
++    for (const id of VERIFY) {
++      const p = C.PATTERNS.find((x) => x.id === id);
++      await show(p);
++      await settleAndMeasure(prev); // waits for the change; raw decode is fine for that
++      const fr = await frames(8);
++      after[id] = C.meanRGB(C.average(fr.map((f) => C.decodeYUYV(f, W, H, true))), W, H);
++      prev = C.meanRGB(C.average(fr.map((f) => C.decodeYUYV(f, W, H, false))), W, H);
++      tick();
++    }
++    if (mode === "sync") await post({ a: "pattern", id: "black", seq: (seq = (seq + 1) % 99999) });
++    busy = false;
++    result(report, after, cal);
++  }
++
++  function result(report, after, cal) {
++    step("result");
++    const rows = report.filter((r) => VERIFY.includes(r.id));
++    const eb = rows.reduce((s, r) => s + C.err(r.before, r.target), 0) / rows.length;
++    const ea = rows.reduce((s, r) => s + C.err(after[r.id], r.target), 0) / rows.length;
++    $("hc-summary").innerHTML =
++      `Average colour error <b>${eb.toFixed(0)}</b> before, <b>${ea.toFixed(0)}</b> after (0–255 scale, lower is better). ` +
++      `TV gamma estimated at ${cal.gamma}.`;
++    const sw = (c) => `<span class="hc-sw" style="background:rgb(${c.map((v) => Math.round(v))})"></span> ${c.map((v) => Math.round(v)).join(", ")}`;
++    const tb = $("hc-report").tBodies[0];
++    tb.innerHTML = "";
++    rows.forEach((r) => {
++      const tr = tb.insertRow();
++      tr.insertCell().textContent = r.name;
++      tr.insertCell().innerHTML = sw(r.target);
++      tr.insertCell().innerHTML = sw(r.before);
++      tr.insertCell().innerHTML = sw(after[r.id]);
++    });
++  }
++
++  async function restore() {
++    try {
++      await post({ a: "cal-revert" });
++      await post({ a: "cal", action: initial.calEnabled ? "on" : "off" });
++      if (initial.aeIt) await post({ a: "image", key: "ae_it", value: initial.aeIt });
++      if (mode === "sync") await post({ a: "pattern", id: "black", seq: (seq = (seq + 1) % 99999) });
++    } catch (e) {
++      alertBox("danger", `Could not put the previous settings back: ${e.message}`);
++    }
++  }
++
++  /* ── buttons ── */
++
++  $("hc-start").addEventListener("click", async () => {
++    mode = document.querySelector("input[name=hc-mode]:checked").value;
++    try {
++      await run();
++    } catch (e) {
++      busy = false;
++      const cancelled = e.message === "cancelled";
++      if (initial) await restore();
++      step("prep");
++      alertBox(cancelled ? "secondary" : "danger", cancelled ? "Cancelled; previous settings restored." : `${e.message} Previous settings restored.`);
++    }
++  });
++  $("hc-measure").addEventListener("click", () => clickResolve && clickResolve());
++  $("hc-cancel").addEventListener("click", () => {
++    aborted = true;
++    if (clickResolve) clickResolve();
++  });
++  $("hc-save").addEventListener("click", async () => {
++    try {
++      await post({ a: "cal-save" });
++      await post({ a: "save" }); // the exposure the wizard chose, and calibration on
++      alertBox("success", "Calibration saved; it is used from now on, also after a restart.");
++      step("prep");
++    } catch (e) {
++      alertBox("danger", `Save failed: ${e.message}`);
++    }
++  });
++  $("hc-discard").addEventListener("click", async () => {
++    await restore();
++    alertBox("secondary", "Discarded; previous settings restored.");
++    step("prep");
++  });
++  $("hc-compare").addEventListener("click", async (ev) => {
++    const span = ev.currentTarget.querySelector("span");
++    const on = span.textContent !== "calibrated";
++    try {
++      await post({ a: "cal", action: on ? "on" : "off" });
++      span.textContent = on ? "calibrated" : "uncalibrated";
++    } catch (e) {
++      alertBox("danger", e.message);
++    }
++  });
++
++  $("hc-download").addEventListener("click", async () => {
++    const cv = document.createElement("canvas");
++    cv.width = 1920;
++    cv.height = 1080;
++    const ctx = cv.getContext("2d");
++    for (const [i, p] of C.PATTERNS.entries()) {
++      ctx.fillStyle = `rgb(${p.rgb})`;
++      ctx.fillRect(0, 0, cv.width, cv.height);
++      const blob = await new Promise((r) => cv.toBlob(r, "image/png"));
++      const a = document.createElement("a");
++      a.href = URL.createObjectURL(blob);
++      a.download = `${String(i + 1).padStart(2, "0")}-${p.id}.png`;
++      a.click();
++      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
++      await sleep(300);
++    }
++  });
++
++  async function syncState() {
++    if (!document.querySelector("#hc-mode-sync:checked") || busy) return;
++    try {
++      const st = await status();
++      const c = st.cal || {};
++      $("hc-cal-state").textContent = c.loaded
++        ? `Calibration ${c.enabled ? "on" : "off"}${st.cal_saved ? "" : " (not saved)"}.`
++        : "Not calibrated yet.";
++    } catch (e) {
++      /* shown when it matters */
++    }
++  }
++
++  patternRows(pstate);
++  syncState();
++  setInterval(syncState, 5000);
++  window.addEventListener("beforeunload", (ev) => {
++    if (busy || document.querySelector('.hc-step.active[data-step="result"]')) {
++      ev.preventDefault();
++      ev.returnValue = "";
++    }
++  });
++  live();
++})();
+diff --git a/package/thingino-raptor/files/www/hyperion-pattern.html b/package/thingino-raptor/files/www/hyperion-pattern.html
+new file mode 100644
+index 0000000..2a7f7bc
+--- /dev/null
++++ b/package/thingino-raptor/files/www/hyperion-pattern.html
+@@ -0,0 +1,26 @@
++<!DOCTYPE html>
++<html lang="en">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width,initial-scale=1">
++  <title>thingino · Calibration patterns</title>
++  <style>
++    html, body { margin: 0; height: 100%; background: #000; color: #ccc; overflow: hidden; cursor: none;
++      font: 3vh/1.4 system-ui, sans-serif; }
++    #field { position: fixed; inset: 0; background: #000; }
++    #msg { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
++      padding: 8vh; cursor: default; }
++    #msg b { color: #fff; }
++    #msg a { color: #6cf; }
++    #label { position: fixed; left: 2vh; bottom: 2vh; padding: .5vh 1.5vh; background: rgba(0,0,0,.6); color: #fff;
++      border-radius: 1vh; display: none; }
++  </style>
++</head>
++<body>
++<div id="field"></div>
++<div id="msg" role="status"></div>
++<div id="label" aria-live="polite"></div>
++<script src="/a/hyperion-cal.js"></script>
++<script src="/a/hyperion-pattern.js"></script>
++</body>
++</html>
+diff --git a/package/thingino-raptor/files/www/streamer-hyperion-cal.html b/package/thingino-raptor/files/www/streamer-hyperion-cal.html
+new file mode 100644
+index 0000000..e26e733
+--- /dev/null
++++ b/package/thingino-raptor/files/www/streamer-hyperion-cal.html
+@@ -0,0 +1,128 @@
++<!DOCTYPE html>
++<html lang="en" data-bs-theme="dark">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width,initial-scale=1">
++  <title>thingino · Hyperion colour calibration</title>
++  <script src="/a/theme-init.js"></script>
++  <link rel="icon" type="image/svg+xml" href="/a/favicon.svg">
++  <link rel="preconnect" href="https://fonts.googleapis.com">
++  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
++  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;500;600;700&display=swap">
++  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/css/bootstrap.min.css"
++    integrity="sha384-sRIl4kxILFvY47J16cr9ZwB07vP4J8+LH7qKQnuqkuIAvNWLzeN8tE5YBujZqJLB" crossorigin="anonymous">
++  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.13.1/font/bootstrap-icons.min.css">
++  <link rel="stylesheet" href="/a/main.css">
++  <style>
++    .hc-step { display: none; }
++    .hc-step.active { display: block; }
++    .hc-sw { display: inline-block; width: 1.6rem; height: 1.1rem; border-radius: .2rem; vertical-align: middle;
++      border: 1px solid rgba(127,127,127,.5); }
++    #hc-live { width: 100%; max-width: 480px; image-rendering: pixelated; background: #000; }
++    #hc-patterns td, #hc-report td { vertical-align: middle; }
++  </style>
++</head>
++
++<body id="page-streamer-hyperion-cal">
++<nav data-app-nav></nav>
++
++<main class="pb-4">
++  <div class="container">
++    <div data-app-controls></div>
++    <section>
++      <h3>Hyperion colour calibration</h3>
++      <p class="text-body-secondary">
++        Shows test patterns on the TV, measures what the camera sees, and corrects the view sent to Hyperion so
++        each colour on the screen arrives as that colour. Takes about two minutes. Nothing is kept until you save.
++      </p>
++      <div id="hc-alert" class="alert d-none" role="alert"></div>
++
++      <div class="row g-4">
++        <div class="col-12 col-xl-7">
++
++          <!-- 1: prepare -->
++          <div class="hc-step active" data-step="prep">
++            <h5>1. Get ready</h5>
++            <ul>
++              <li>Room lights as when you watch (lights that are off during use: off).</li>
++              <li>TV in the picture mode you watch in. Turn off its automatic brightness or "eco" dimming if you can.</li>
++              <li>The four corners set on the <a href="/streamer-hyperion.html">Webcam / Hyperion</a> page.</li>
++            </ul>
++            <p class="mb-1">How will the TV show the patterns?</p>
++            <div class="form-check">
++              <input class="form-check-input" type="radio" name="hc-mode" id="hc-mode-sync" value="sync" checked>
++              <label class="form-check-label" for="hc-mode-sync"><b>Pattern screen</b>: open
++                <a id="hc-pattern-link" href="/hyperion-pattern.html" target="_blank">this page</a> full screen on the TV
++                (TV browser, a cast Chrome tab, or a computer on HDMI). It follows the wizard by itself.
++                That browser must be logged in to the camera.</label>
++            </div>
++            <div class="form-check mb-3">
++              <input class="form-check-input" type="radio" name="hc-mode" id="hc-mode-manual" value="manual">
++              <label class="form-check-label" for="hc-mode-manual"><b>Show them yourself</b>: from a USB stick, a photo
++                app, or <a href="/hyperion-pattern.html?manual=1" target="_blank">the slideshow</a>. The wizard says which
++                one to show; press <i>Measure</i> when it is on the TV.
++                <button type="button" class="btn btn-link btn-sm p-0 align-baseline" id="hc-download">Download the pattern images</button></label>
++            </div>
++            <div id="hc-sync-state" class="small text-body-secondary mb-3"></div>
++            <button type="button" class="btn btn-primary" id="hc-start"><i class="bi bi-play-fill me-1"></i>Start</button>
++          </div>
++
++          <!-- 2: exposure + measuring -->
++          <div class="hc-step" data-step="measure">
++            <h5>2. Measuring</h5>
++            <p id="hc-now" class="fs-5 mb-1"></p>
++            <p id="hc-hint" class="text-body-secondary"></p>
++            <div class="progress mb-3" role="progressbar" aria-label="Calibration progress">
++              <div class="progress-bar" id="hc-progress" style="width: 0%"></div>
++            </div>
++            <div class="d-flex gap-2">
++              <button type="button" class="btn btn-primary d-none" id="hc-measure">Measure</button>
++              <button type="button" class="btn btn-secondary d-none" id="hc-retry">Try again</button>
++              <button type="button" class="btn btn-outline-secondary" id="hc-cancel">Cancel</button>
++            </div>
++          </div>
++
++          <!-- 3: result -->
++          <div class="hc-step" data-step="result">
++            <h5>3. Result</h5>
++            <p id="hc-summary"></p>
++            <div class="d-flex gap-2 flex-wrap mb-3">
++              <button type="button" class="btn btn-primary" id="hc-save"><i class="bi bi-floppy me-1"></i>Save calibration</button>
++              <button type="button" class="btn btn-outline-secondary" id="hc-compare">Compare: <span>calibrated</span></button>
++              <button type="button" class="btn btn-outline-danger" id="hc-discard">Discard</button>
++            </div>
++            <p class="small text-body-secondary">The LEDs use the new calibration now, so you can judge it on real content
++              before saving. Hyperion's own colour settings (gamma, brightness) still apply on top.</p>
++            <div class="table-responsive">
++              <table class="table table-sm small" id="hc-report">
++                <thead><tr><th>Pattern</th><th>Shown</th><th>Before</th><th>After (measured)</th></tr></thead>
++                <tbody></tbody>
++              </table>
++            </div>
++          </div>
++        </div>
++
++        <div class="col-12 col-xl-5">
++          <h6>What Hyperion receives</h6>
++          <canvas id="hc-live" width="160" height="90" aria-label="Live view sent to Hyperion"></canvas>
++          <div id="hc-cal-state" class="small text-body-secondary mt-2"></div>
++          <table class="table table-sm small mt-3" id="hc-patterns"><tbody></tbody></table>
++        </div>
++      </div>
++    </section>
++  </div>
++</main>
++
++<footer data-app-footer></footer>
++
++<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.8/dist/js/bootstrap.bundle.min.js"
++  integrity="sha384-FKyoEForCGlyvwx9Hj09JcYn3nv7wiPVlz7YYwJrWVcXK/BmnVDxM+D2scQbITxI" crossorigin="anonymous"></script>
++<script src="/a/main.js"></script>
++<script src="/a/runtime-config.js"></script>
++<script src="/a/control-bar.js"></script>
++<script src="/a/navigation.js"></script>
++<script src="/a/footer.js"></script>
++<script src="/a/hyperion-cal.js"></script>
++<script src="/a/hyperion-wizard.js"></script>
++</body>
++</html>
+diff --git a/package/thingino-raptor/files/www/streamer-hyperion.html b/package/thingino-raptor/files/www/streamer-hyperion.html
+index 75d6d2e..8ff71a3 100644
+--- a/package/thingino-raptor/files/www/streamer-hyperion.html
++++ b/package/thingino-raptor/files/www/streamer-hyperion.html
+@@ -69,6 +69,7 @@
+ 
+       <div class="d-flex gap-2 mt-4">
+         <button type="button" id="hy-save" class="btn btn-primary"><i class="bi bi-floppy me-1"></i> Save to /etc/raptor.conf</button>
++        <a href="/streamer-hyperion-cal.html" class="btn btn-outline-primary"><i class="bi bi-palette me-1"></i> Calibrate colours…</a>
+         <span id="hy-dirty" class="align-self-center text-warning small d-none">Unsaved changes</span>
+       </div>
+     </section>
+diff --git a/package/thingino-raptor/files/www/x/json-hyperion.cgi b/package/thingino-raptor/files/www/x/json-hyperion.cgi
+index d8bb454..37198a9 100644
+--- a/package/thingino-raptor/files/www/x/json-hyperion.cgi
++++ b/package/thingino-raptor/files/www/x/json-hyperion.cgi
+@@ -1,14 +1,22 @@
+ #!/bin/sh
+-# Webcam / Hyperion page backend: status, live [rect] geometry and the image
+-# settings that matter for TV capture, plus saving them.
++# Webcam / Hyperion page backend.
+ #
+-# GET                      status: rwc, [rect], exposure, white balance, [image]
++# GET                            status: rwc, [rect], calibration, exposure, WB, [image]
++# GET ?a=frames&n=N              N (1..16) fresh raw YUYV frames of the rect ring
++# GET ?a=pattern                 the calibration pattern the TV should show
+ # POST a=rect  k tl tr br bl     live geometry (rvd set-rect), not saved
+ # POST a=image key value         live image setting, not saved
+ # POST a=save                    write the live values to /etc/raptor.conf
++# POST a=pattern id seq          ask the pattern page to show a pattern
++# POST a=pattern-ack seq         the pattern page shows it
++# POST a=cal action=on|off       colour calibration on or off (live)
++# POST ?a=cal-test  (file body)  try a calibration file, not saved
++# POST a=cal-save                keep the file under trial
++# POST a=cal-revert              back to the saved file
+ #
+ # Writes need POST with Content-Type application/x-hyperion-form (urlencoded
+-# body): a cross-site page cannot send that type without a CORS preflight.
++# body) or application/x-hyperion-cal (cal-test): a cross-site page cannot send
++# either without a CORS preflight.
+ 
+ # shellcheck disable=SC1091  # auth.sh is installed on the camera, not in the build tree
+ . /var/www/x/auth.sh
+@@ -65,7 +73,26 @@ field() {
+ 	printf '%s' "$body" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1 | sed 's/%2[Cc]/,/g'
+ }
+ 
++CAL=/etc/raptor-rect.cal
++RUN=/run/hyperion-cal
++qfield() {
++	printf '%s' "$QUERY_STRING" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1
++}
++
+ if [ "$REQUEST_METHOD" != "POST" ]; then
++	case "$(qfield a)" in
++		frames)
++			n=$(qfield n)
++			isint "$n" 1 16 || fail "n: 1..16"
++			printf 'Content-Type: application/octet-stream\r\nCache-Control: no-store\r\n\r\n'
++			exec ringdump rect -d -n "$n" -s 2>/dev/null
++			;;
++		pattern)
++			p=$(cat "$RUN/pattern" 2>/dev/null)
++			[ -n "$p" ] || p='{"id":"","seq":0,"ack":0}'
++			reply "200 OK" "$p"
++			;;
++	esac
+ 	image="{"
+ 	sep=""
+ 	for k in brightness saturation drc_strength ae_it max_again max_dgain wb_mode wb_r wb_b; do
+@@ -80,13 +107,28 @@ if [ "$REQUEST_METHOD" != "POST" ]; then
+ 		sep=","
+ 	done
+ 	image="$image}"
+-	reply "200 OK" "{\"status\":\"ok\",\"rwc\":$(djson rwc status),\"rect\":$(djson rvd get-rect),\"ae\":$(djson rvd get-ae-manual),\"wb\":$(djson rvd get-wb),\"image\":$image}"
++	reply "200 OK" "{\"status\":\"ok\",\"rwc\":$(djson rwc status),\"rect\":$(djson rvd get-rect),\"cal\":$(djson rvd rect-cal status),\"cal_saved\":$([ -f "$CAL" ] && echo true || echo false),\"ae\":$(djson rvd get-ae-manual),\"wb\":$(djson rvd get-wb),\"image\":$image}"
+ fi
+ 
+-[ "${CONTENT_TYPE%%;*}" = "application/x-hyperion-form" ] || fail "Content-Type must be application/x-hyperion-form" "415 Unsupported Media Type"
+ case "$CONTENT_LENGTH" in
+ 	'' | *[!0-9]*) fail "no body" ;;
+ esac
++
++if [ "$(qfield a)" = "cal-test" ]; then
++	[ "${CONTENT_TYPE%%;*}" = "application/x-hyperion-cal" ] || fail "Content-Type must be application/x-hyperion-cal" "415 Unsupported Media Type"
++	[ "$CONTENT_LENGTH" -le 65536 ] || fail "calibration file too large"
++	mkdir -p "$RUN"
++	head -c "$CONTENT_LENGTH" >"$RUN/new.cal"
++	if rc rvd rect-cal load "$RUN/new.cal"; then
++		mv "$RUN/new.cal" "$RUN/test.cal"
++		rc rvd rect-cal on && reply "200 OK" '{"status":"ok"}'
++	fi
++	why=$(printf '%s' "$out" | sed -n 's/.*"reason":"\([^"]*\)".*/\1/p' | head -c 120)
++	rm -f "$RUN/new.cal"
++	fail "${why:-rvd did not answer}" "422 Unprocessable Entity"
++fi
++
++[ "${CONTENT_TYPE%%;*}" = "application/x-hyperion-form" ] || fail "Content-Type must be application/x-hyperion-form" "415 Unsupported Media Type"
+ [ "$CONTENT_LENGTH" -le 1024 ] || fail "body too large"
+ body=$(head -c "$CONTENT_LENGTH")
+ 
+@@ -139,7 +181,49 @@ case "$(field a)" in
+ 		raptorctl config save >/dev/null 2>&1 || fail "raptor config save failed" "500 Internal Server Error"
+ 		reply "200 OK" '{"status":"ok","path":"/etc/raptor.conf"}'
+ 		;;
++	pattern)
++		id=$(field id)
++		seq=$(field seq)
++		printf '%s' "$id" | grep -Eq '^[a-z0-9]{0,16}$' || fail "id: a-z0-9, up to 16"
++		isint "$seq" 0 99999 || fail "seq: 0..99999"
++		mkdir -p "$RUN"
++		printf '{"id":"%s","seq":%s,"ack":0}\n' "$id" "$seq" >"$RUN/pattern.tmp" && mv "$RUN/pattern.tmp" "$RUN/pattern"
++		reply "200 OK" '{"status":"ok"}'
++		;;
++	pattern-ack)
++		seq=$(field seq)
++		isint "$seq" 0 99999 || fail "seq: 0..99999"
++		[ -f "$RUN/pattern" ] || fail "no pattern requested"
++		sed "s/\"ack\":[0-9]*/\"ack\":$seq/" "$RUN/pattern" >"$RUN/pattern.tmp" && mv "$RUN/pattern.tmp" "$RUN/pattern"
++		reply "200 OK" '{"status":"ok"}'
++		;;
++	cal)
++		case "$(field action)" in
++			on) rc rvd rect-cal on ;;
++			off) rc rvd rect-cal off ;;
++			*) fail "action: on or off" ;;
++		esac || fail "rvd did not answer" "500 Internal Server Error"
++		reply "200 OK" '{"status":"ok"}'
++		;;
++	cal-save)
++		[ -f "$RUN/test.cal" ] || fail "no calibration under trial"
++		cp "$RUN/test.cal" "$CAL.tmp" && mv "$CAL.tmp" "$CAL" || fail "cannot write $CAL" "500 Internal Server Error"
++		rc rvd rect-cal load || fail "rvd refused the saved file" "500 Internal Server Error"
++		rc rvd rect-cal on || fail "rvd did not answer" "500 Internal Server Error"
++		raptorctl config save >/dev/null 2>&1 || fail "raptor config save failed" "500 Internal Server Error"
++		rm -f "$RUN/test.cal"
++		reply "200 OK" "{\"status\":\"ok\",\"path\":\"$CAL\"}"
++		;;
++	cal-revert)
++		rm -f "$RUN/test.cal"
++		if [ -f "$CAL" ]; then
++			rc rvd rect-cal load || fail "rvd refused $CAL" "500 Internal Server Error"
++		else
++			rc rvd rect-cal off || fail "rvd did not answer" "500 Internal Server Error"
++		fi
++		reply "200 OK" '{"status":"ok"}'
++		;;
+ 	*)
+-		fail "a: rect, image or save"
++		fail "a: rect, image, save, pattern, pattern-ack, cal, cal-save or cal-revert"
+ 		;;
+ esac
+diff --git a/package/thingino-raptor/thingino-raptor.mk b/package/thingino-raptor/thingino-raptor.mk
+index 49b5a96..502a748 100644
+--- a/package/thingino-raptor/thingino-raptor.mk
++++ b/package/thingino-raptor/thingino-raptor.mk
+@@ -226,6 +226,16 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
+ 		$(TARGET_DIR)/var/www/a/hyperion.js
+ 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/hyperion-geom.js \
+ 		$(TARGET_DIR)/var/www/a/hyperion-geom.js
++	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-hyperion-cal.html \
++		$(TARGET_DIR)/var/www/streamer-hyperion-cal.html
++	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/hyperion-pattern.html \
++		$(TARGET_DIR)/var/www/hyperion-pattern.html
++	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/hyperion-cal.js \
++		$(TARGET_DIR)/var/www/a/hyperion-cal.js
++	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/hyperion-wizard.js \
++		$(TARGET_DIR)/var/www/a/hyperion-wizard.js
++	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/hyperion-pattern.js \
++		$(TARGET_DIR)/var/www/a/hyperion-pattern.js
+ 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/json-hyperion.cgi \
+ 		$(TARGET_DIR)/var/www/x/json-hyperion.cgi
+ 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S33raptor-privacy \

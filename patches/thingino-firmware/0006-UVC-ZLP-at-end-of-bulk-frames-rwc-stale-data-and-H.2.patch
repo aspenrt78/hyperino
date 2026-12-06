@@ -1,7 +1,7 @@
 From 64a30b5d2cc9c160bc8b252b156c98f428826fe7 Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 22:43:33 -0600
-Subject: [PATCH 06/12] UVC: ZLP at end of bulk frames; rwc stale-data and
+Subject: [PATCH 06/13] UVC: ZLP at end of bulk frames; rwc stale-data and
  H.264 IDR fixes
 
 Fixes the two bugs found on the Wyze Cam v3: stale bytes from the previous
