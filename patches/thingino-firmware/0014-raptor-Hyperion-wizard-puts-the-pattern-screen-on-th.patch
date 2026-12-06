@@ -1,0 +1,409 @@
+From e5ca79f87dd43305df674cf65a561dd8a911b91c Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 20:11:00 -0600
+Subject: [PATCH 14/14] raptor: Hyperion wizard puts the pattern screen on the
+ TV itself
+
+"Show patterns on the TV" casts the pattern screen with Chrome's
+Presentation API (Chromecast / Google TV): pick the TV, and the screen
+starts and runs by itself. "Get a link" gives a URL for a TV browser or
+a mirrored device, and "Open in a new window" is for a computer on HDMI.
+
+A cast tab or TV browser has no camera session, so the link carries a
+pattern token (json-hyperion.cgi a=pattern-link, 128 random bits, kept
+until reboot) and the screen talks to json-hyperion-pattern.cgi, which
+has no login but only reads the pattern to show and acknowledges it.
+The link is plain http first, since a cast receiver or TV browser has
+not accepted the camera's certificate. The screen reports in (hello) as
+it starts; the wizard shows when it is up, and stops a cast whose TV
+never loads the page and points to the link instead.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../thingino-raptor/files/raptor.webui.json   |  1 +
+ .../files/www/a/hyperion-pattern.js           | 37 +++++--
+ .../files/www/a/hyperion-wizard.js            | 97 +++++++++++++++++++
+ .../files/www/streamer-hyperion-cal.html      | 22 ++++-
+ .../files/www/x/json-hyperion-pattern.cgi     | 66 +++++++++++++
+ .../files/www/x/json-hyperion.cgi             | 17 +++-
+ package/thingino-raptor/thingino-raptor.mk    |  2 +
+ 7 files changed, 226 insertions(+), 16 deletions(-)
+ create mode 100644 package/thingino-raptor/files/www/x/json-hyperion-pattern.cgi
+
+diff --git a/package/thingino-raptor/files/raptor.webui.json b/package/thingino-raptor/files/raptor.webui.json
+index db0672b..30b0f0d 100644
+--- a/package/thingino-raptor/files/raptor.webui.json
++++ b/package/thingino-raptor/files/raptor.webui.json
+@@ -97,6 +97,7 @@
+   "cgi": [
+     "/x/json-config-save.cgi",
+     "/x/json-hyperion.cgi",
++    "/x/json-hyperion-pattern.cgi",
+     "/x/json-webtorrent.cgi",
+     "/x/restart-streamer.cgi",
+     "/x/webrtc-whip.cgi",
+diff --git a/package/thingino-raptor/files/www/a/hyperion-pattern.js b/package/thingino-raptor/files/www/a/hyperion-pattern.js
+index d100c15..da7ffe0 100644
+--- a/package/thingino-raptor/files/www/a/hyperion-pattern.js
++++ b/package/thingino-raptor/files/www/a/hyperion-pattern.js
+@@ -1,13 +1,17 @@
+ /**
+  * Full-screen calibration patterns for the Webcam / Hyperion wizard.
+- * Synced: follows the wizard through /x/json-hyperion.cgi?a=pattern and
+- * acknowledges each pattern once it is on screen. ?manual=1: a slideshow
+- * stepped with the arrow keys, Enter or a tap.
++ * Synced: follows the wizard and acknowledges each pattern once it is on
++ * screen; with ?t=TOKEN (the wizard's cast or link) through
++ * json-hyperion-pattern.cgi without a login, and starting by itself.
++ * ?manual=1: a slideshow stepped with the arrow keys, Enter or a tap.
+  */
+ (function () {
+   "use strict";
+ 
+-  const CGI = "/x/json-hyperion.cgi";
++  const token = (/[?&]t=([0-9a-f]+)/.exec(location.search) || [])[1];
++  const CGI = token ? "/x/json-hyperion-pattern.cgi" : "/x/json-hyperion.cgi";
++  const POLL = token ? `${CGI}?t=${token}` : `${CGI}?a=pattern`;
++  const ACK = (seq) => (token ? `t=${token}&a=ack&seq=${seq}` : `a=pattern-ack&seq=${seq}`);
+   const P = window.HyperionCal.PATTERNS;
+   const field = document.getElementById("field");
+   const msg = document.getElementById("msg");
+@@ -46,9 +50,13 @@
+ 
+   async function poll() {
+     try {
+-      const res = await fetch(`${CGI}?a=pattern`, { cache: "no-store" });
++      const res = await fetch(POLL, { cache: "no-store" });
+       if (res.status === 401 || res.status === 403 || res.redirected) {
+-        say('<div><b>Log in to the camera in this browser first</b>, then reload this page.<br><a href="/">Log in</a></div>');
++        say(
++          token
++            ? "<div><b>This pattern link has expired.</b><br>Start again from the wizard on the camera page.</div>"
++            : '<div><b>Log in to the camera in this browser first</b>, then reload this page.<br><a href="/">Log in</a></div>',
++        );
+         return setTimeout(poll, 3000);
+       }
+       const d = await res.json();
+@@ -62,7 +70,7 @@
+               fetch(CGI, {
+                 method: "POST",
+                 headers: { "Content-Type": "application/x-hyperion-form" },
+-                body: `a=pattern-ack&seq=${seq}`,
++                body: ACK(seq),
+               }).catch(() => {});
+             }, 150),
+           ),
+@@ -95,9 +103,17 @@
+       step(0);
+     } else {
+       say("<div>Waiting for the wizard…</div>");
++      if (token)
++        fetch(CGI, {
++          method: "POST",
++          headers: { "Content-Type": "application/x-hyperion-form" },
++          body: `t=${token}&a=hello`,
++        }).catch(() => {});
+       poll();
+     }
+   }
++  // a cast tab or a link from the wizard has nobody to click it
++  if (token && !manual) setTimeout(start, 0);
+ 
+   say(
+     manual
+@@ -106,9 +122,12 @@
+   );
+   document.addEventListener("keydown", (ev) => {
+     if (!started) return ev.key === "Enter" || ev.key === " " ? start() : undefined;
+-    if (!manual) return;
++    if (!manual) return ev.key === "Enter" || ev.key === " " ? fullscreen() : undefined;
+     if (ev.key === "ArrowRight" || ev.key === "ArrowDown" || ev.key === "Enter" || ev.key === " ") step(1);
+     else if (ev.key === "ArrowLeft" || ev.key === "ArrowUp") step(-1);
+   });
+-  document.addEventListener("click", () => (started ? manual && step(1) : start()));
++  document.addEventListener("click", () => (!started ? start() : manual ? step(1) : fullscreen()));
++  function fullscreen() {
++    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
++  }
+ })();
+diff --git a/package/thingino-raptor/files/www/a/hyperion-wizard.js b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+index 0160844..627850d 100644
+--- a/package/thingino-raptor/files/www/a/hyperion-wizard.js
++++ b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+@@ -274,6 +274,103 @@
+     }
+   }
+ 
++  /* ── getting the pattern screen onto the TV ── */
++
++  let presentation = null;
++
++  async function patternUrls() {
++    const { token } = await post({ a: "pattern-link" });
++    const path = `/hyperion-pattern.html?t=${token}`;
++    // plain http first: a cast or TV browser has not accepted the camera's certificate
++    return [`http://${location.host.replace(/:443$/, "")}${path}`, `${location.origin}${path}`];
++  }
++
++  async function helloNow() {
++    const d = await (await fetch(`${CGI}?a=pattern`, { cache: "no-store" })).json();
++    return d.hello || 0;
++  }
++
++  function syncNote(kind, text) {
++    const el = $("hc-sync-state");
++    el.className = `small mt-2 text-${kind}`;
++    el.textContent = text;
++  }
++
++  /** Resolves true once a pattern screen reports in after `since`. */
++  async function waitHello(since, ms) {
++    const t0 = Date.now();
++    while (Date.now() - t0 < ms) {
++      if ((await helloNow()) > since) return true;
++      await sleep(700);
++    }
++    return false;
++  }
++
++  function newRequest(urls) {
++    // a secure page may not be allowed to present an http URL: then https only
++    try {
++      return new PresentationRequest(urls);
++    } catch (e) {
++      return new PresentationRequest(urls.filter((u) => u.startsWith("https:")));
++    }
++  }
++
++  async function cast() {
++    try {
++      const urls = await patternUrls();
++      const since = await helloNow();
++      syncNote("body-secondary", "Choose the TV in Chrome's list…");
++      presentation = await newRequest(urls).start();
++      syncNote("body-secondary", "Casting; waiting for the TV to load the pattern screen…");
++      if (await waitHello(since, 20000)) {
++        syncNote("success", "✓ Pattern screen is up on the TV. Press Start.");
++        return;
++      }
++      presentation.terminate();
++      presentation = null;
++      syncNote("warning", "The TV did not load the pattern screen. Use “Get a link” and open it on the TV instead.");
++    } catch (e) {
++      if (e.name === "NotAllowedError" || e.name === "AbortError") return syncNote("body-secondary", "");
++      syncNote("warning", e.name === "NotFoundError"
++        ? "Chrome found no cast device. Is the TV on and on the same network? “Get a link” works with any TV browser."
++        : `Casting did not work (${e.message}). “Get a link” works with any TV browser.`);
++    }
++  }
++
++  async function linkHello() {
++    const since = await helloNow();
++    if (await waitHello(since, 120000)) syncNote("success", "✓ Pattern screen is up. Press Start.");
++  }
++
++  if (window.PresentationRequest) $("hc-cast").classList.remove("d-none");
++  else $("hc-cast-help").textContent = "Casting from this page needs Chrome; the other two work anywhere.";
++  $("hc-cast").addEventListener("click", cast);
++  $("hc-link").addEventListener("click", async () => {
++    try {
++      const [url] = await patternUrls();
++      $("hc-link-url").value = url;
++      $("hc-link-box").classList.remove("d-none");
++      syncNote("body-secondary", "Waiting for the pattern screen to open…");
++      linkHello();
++    } catch (e) {
++      alertBox("danger", e.message);
++    }
++  });
++  $("hc-link-copy").addEventListener("click", () => {
++    $("hc-link-url").select();
++    navigator.clipboard?.writeText($("hc-link-url").value).catch(() => document.execCommand("copy"));
++  });
++  $("hc-open").addEventListener("click", async () => {
++    try {
++      const urls = await patternUrls();
++      window.open(urls[1], "hyperion-pattern", "popup,width=960,height=540");
++      syncNote("body-secondary", "Move the new window to the TV and click it to go full screen…");
++      linkHello();
++    } catch (e) {
++      alertBox("danger", e.message);
++    }
++  });
++
+   /* ── buttons ── */
+ 
+   $("hc-start").addEventListener("click", async () => {
+diff --git a/package/thingino-raptor/files/www/streamer-hyperion-cal.html b/package/thingino-raptor/files/www/streamer-hyperion-cal.html
+index e26e733..3229c0c 100644
+--- a/package/thingino-raptor/files/www/streamer-hyperion-cal.html
++++ b/package/thingino-raptor/files/www/streamer-hyperion-cal.html
+@@ -51,10 +51,23 @@
+             <p class="mb-1">How will the TV show the patterns?</p>
+             <div class="form-check">
+               <input class="form-check-input" type="radio" name="hc-mode" id="hc-mode-sync" value="sync" checked>
+-              <label class="form-check-label" for="hc-mode-sync"><b>Pattern screen</b>: open
+-                <a id="hc-pattern-link" href="/hyperion-pattern.html" target="_blank">this page</a> full screen on the TV
+-                (TV browser, a cast Chrome tab, or a computer on HDMI). It follows the wizard by itself.
+-                That browser must be logged in to the camera.</label>
++              <label class="form-check-label" for="hc-mode-sync"><b>Pattern screen</b>: a page on the TV that
++                follows the wizard by itself.</label>
++              <div class="d-flex flex-wrap gap-2 my-2">
++                <button type="button" class="btn btn-sm btn-primary d-none" id="hc-cast"><i class="bi bi-cast me-1"></i>Show patterns on the TV</button>
++                <button type="button" class="btn btn-sm btn-outline-secondary" id="hc-link"><i class="bi bi-link-45deg me-1"></i>Get a link</button>
++                <button type="button" class="btn btn-sm btn-outline-secondary" id="hc-open"><i class="bi bi-window me-1"></i>Open in a new window</button>
++              </div>
++              <div class="small text-body-secondary">
++                <span id="hc-cast-help">Cast: Chrome lists your Chromecast / Google TV devices.</span>
++                Link: open it in the TV's browser or on any device mirrored to the TV, no login needed.
++                New window: for a computer plugged into the TV; drag it there and it goes full screen on a click.
++              </div>
++              <div id="hc-link-box" class="input-group input-group-sm mt-2 d-none">
++                <input type="text" class="form-control font-monospace" id="hc-link-url" readonly aria-label="Pattern screen link">
++                <button class="btn btn-outline-secondary" type="button" id="hc-link-copy">Copy</button>
++              </div>
++              <div id="hc-sync-state" class="small mt-2"></div>
+             </div>
+             <div class="form-check mb-3">
+               <input class="form-check-input" type="radio" name="hc-mode" id="hc-mode-manual" value="manual">
+@@ -63,7 +76,6 @@
+                 one to show; press <i>Measure</i> when it is on the TV.
+                 <button type="button" class="btn btn-link btn-sm p-0 align-baseline" id="hc-download">Download the pattern images</button></label>
+             </div>
+-            <div id="hc-sync-state" class="small text-body-secondary mb-3"></div>
+             <button type="button" class="btn btn-primary" id="hc-start"><i class="bi bi-play-fill me-1"></i>Start</button>
+           </div>
+ 
+diff --git a/package/thingino-raptor/files/www/x/json-hyperion-pattern.cgi b/package/thingino-raptor/files/www/x/json-hyperion-pattern.cgi
+new file mode 100644
+index 0000000..cc7393b
+--- /dev/null
++++ b/package/thingino-raptor/files/www/x/json-hyperion-pattern.cgi
+@@ -0,0 +1,66 @@
++#!/bin/sh
++# Pattern screen for the Hyperion calibration wizard, without a login: a
++# cast tab or TV browser has no session. It needs the pattern token the
++# wizard made (json-hyperion.cgi a=pattern-link) and can only read the
++# pattern to show and report that it shows it.
++#
++# GET ?t=TOKEN                          the pattern to show
++# POST t=TOKEN&a=hello                  the screen is up
++# POST t=TOKEN&a=ack&seq=N              pattern N is on screen
++
++export PATH=/sbin:/usr/sbin:/bin:/usr/bin
++RUN=/run/hyperion-cal
++
++reply() {
++	printf 'Status: %s\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n' "$1"
++	printf '%s\n' "$2"
++	exit 0
++}
++fail() {
++	reply "${2:-400 Bad Request}" "{\"status\":\"error\",\"reason\":\"$1\"}"
++}
++pick() {
++	printf '%s' "$2" | tr '&' '\n' | sed -n "s/^$1=//p" | head -n 1
++}
++
++if [ "$REQUEST_METHOD" = "POST" ]; then
++	[ "${CONTENT_TYPE%%;*}" = "application/x-hyperion-form" ] || fail "bad Content-Type" "415 Unsupported Media Type"
++	case "$CONTENT_LENGTH" in
++		'' | *[!0-9]*) fail "no body" ;;
++	esac
++	[ "$CONTENT_LENGTH" -le 256 ] || fail "body too large"
++	args=$(head -c "$CONTENT_LENGTH")
++else
++	args=$QUERY_STRING
++fi
++
++t=$(pick t "$args")
++want=$(cat "$RUN/token" 2>/dev/null)
++case "$t" in
++	'' | *[!0-9a-f]*) fail "no pattern token" "403 Forbidden" ;;
++esac
++[ -n "$want" ] && [ "$t" = "$want" ] || fail "pattern token expired: start again from the wizard" "403 Forbidden"
++
++if [ "$REQUEST_METHOD" != "POST" ]; then
++	p=$(cat "$RUN/pattern" 2>/dev/null)
++	[ -n "$p" ] || p='{"id":"","seq":0,"ack":0}'
++	reply "200 OK" "$p"
++fi
++
++case "$(pick a "$args")" in
++	hello)
++		date +%s >"$RUN/hello"
++		reply "200 OK" '{"status":"ok"}'
++		;;
++	ack)
++		seq=$(pick seq "$args")
++		case "$seq" in
++			'' | *[!0-9]*) fail "seq: a number" ;;
++		esac
++		[ ${#seq} -le 5 ] || fail "seq: 0..99999"
++		[ -f "$RUN/pattern" ] || fail "no pattern requested"
++		sed "s/\"ack\":[0-9]*/\"ack\":$seq/" "$RUN/pattern" >"$RUN/pattern.tmp" && mv "$RUN/pattern.tmp" "$RUN/pattern"
++		reply "200 OK" '{"status":"ok"}'
++		;;
++	*) fail "a: hello or ack" ;;
++esac
+diff --git a/package/thingino-raptor/files/www/x/json-hyperion.cgi b/package/thingino-raptor/files/www/x/json-hyperion.cgi
+index 37198a9..613bcb2 100644
+--- a/package/thingino-raptor/files/www/x/json-hyperion.cgi
++++ b/package/thingino-raptor/files/www/x/json-hyperion.cgi
+@@ -9,6 +9,7 @@
+ # POST a=save                    write the live values to /etc/raptor.conf
+ # POST a=pattern id seq          ask the pattern page to show a pattern
+ # POST a=pattern-ack seq         the pattern page shows it
++# POST a=pattern-link            token for json-hyperion-pattern.cgi (no login)
+ # POST a=cal action=on|off       colour calibration on or off (live)
+ # POST ?a=cal-test  (file body)  try a calibration file, not saved
+ # POST a=cal-save                keep the file under trial
+@@ -90,7 +91,8 @@ if [ "$REQUEST_METHOD" != "POST" ]; then
+ 		pattern)
+ 			p=$(cat "$RUN/pattern" 2>/dev/null)
+ 			[ -n "$p" ] || p='{"id":"","seq":0,"ack":0}'
+-			reply "200 OK" "$p"
++			hello=$(cat "$RUN/hello" 2>/dev/null)
++			reply "200 OK" "${p%\}},\"hello\":${hello:-0},\"now\":$(date +%s)}"
+ 			;;
+ 	esac
+ 	image="{"
+@@ -190,6 +192,17 @@ case "$(field a)" in
+ 		printf '{"id":"%s","seq":%s,"ack":0}\n' "$id" "$seq" >"$RUN/pattern.tmp" && mv "$RUN/pattern.tmp" "$RUN/pattern"
+ 		reply "200 OK" '{"status":"ok"}'
+ 		;;
++	pattern-link)
++		mkdir -p "$RUN"
++		if [ ! -s "$RUN/token" ]; then
++			head -c 16 /dev/urandom | hexdump -v -e '/1 "%02x"' >"$RUN/token.tmp" && mv "$RUN/token.tmp" "$RUN/token"
++		fi
++		[ "$(wc -c <"$RUN/token")" -eq 32 ] || {
++			rm -f "$RUN/token"
++			fail "cannot make a pattern token" "500 Internal Server Error"
++		}
++		reply "200 OK" "{\"status\":\"ok\",\"token\":\"$(cat "$RUN/token")\"}"
++		;;
+ 	pattern-ack)
+ 		seq=$(field seq)
+ 		isint "$seq" 0 99999 || fail "seq: 0..99999"
+@@ -224,6 +237,6 @@ case "$(field a)" in
+ 		reply "200 OK" '{"status":"ok"}'
+ 		;;
+ 	*)
+-		fail "a: rect, image, save, pattern, pattern-ack, cal, cal-save or cal-revert"
++		fail "a: rect, image, save, pattern, pattern-link, pattern-ack, cal, cal-save or cal-revert"
+ 		;;
+ esac
+diff --git a/package/thingino-raptor/thingino-raptor.mk b/package/thingino-raptor/thingino-raptor.mk
+index 502a748..d4c0434 100644
+--- a/package/thingino-raptor/thingino-raptor.mk
++++ b/package/thingino-raptor/thingino-raptor.mk
+@@ -238,6 +238,8 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
+ 		$(TARGET_DIR)/var/www/a/hyperion-pattern.js
+ 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/json-hyperion.cgi \
+ 		$(TARGET_DIR)/var/www/x/json-hyperion.cgi
++	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/json-hyperion-pattern.cgi \
++		$(TARGET_DIR)/var/www/x/json-hyperion-pattern.cgi
+ 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S33raptor-privacy \
+ 		$(TARGET_DIR)/etc/init.d/S33raptor-privacy
+ 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-image.html \
