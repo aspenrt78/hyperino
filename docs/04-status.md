@@ -387,3 +387,12 @@ Simulated-camera test (vignetting 30 %, tint, crosstalk, black floor, TV gamma 2
 JS-predicted mean error 70.5 → 0.4 code values (gamma found 2.45); the C apply decoded as Hyperion:
 mean 1.8, worst 5; edge-band brightness spread on grey 12 → 3. Unit tests 587/587. CGI endpoints
 checked against fake raptorctl/ringdump (a rejected trial no longer replaces the accepted one).
+
+**Flashed `e5ca79f` (2026-12-05 20:27, user approved).** Warm reboots fine; raptor.conf unchanged.
+HW: pattern page and wizard served (an earlier "200" for the pattern page was uhttpd's redirect
+to the preview for a missing page). `rect-cal load` of the simulated-camera file applied live at
+30 fps, no host stall; a bad file refused with its reason; off works. rvd CPU 29–30 % off,
+31 % on. The pattern token flow (link, hello, ack, wrong token 403) checked with the camera's
+BusyBox sh. Not yet run: the wizard on the real TV, and casting to the Google TV.
+Builds: plain `make` is clean + full build (~14 min); for package-only changes use
+`make rebuild-thingino-raptor` then `make fast` (to be verified against a full build's image).
