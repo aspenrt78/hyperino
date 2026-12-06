@@ -1,7 +1,7 @@
 From 3b26a0c265f95f5636c4fc3dc4d1c9568bc400f9 Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 05:51:52 -0600
-Subject: [PATCH 09/13] raptor: [rect] rectified YUYV view for TV ambient
+Subject: [PATCH 09/14] raptor: [rect] rectified YUYV view for TV ambient
  lighting
 
 Raptor patch 0007: rvd straightens a configured quadrilateral (lens +
