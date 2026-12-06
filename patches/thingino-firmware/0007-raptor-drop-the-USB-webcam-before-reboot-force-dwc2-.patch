@@ -1,7 +1,7 @@
 From 25442904f1dd4f745e041a7d2d2dbdc0ca706ed9 Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 02:13:35 -0600
-Subject: [PATCH 7/8] raptor: drop the USB webcam before reboot; force dwc2
+Subject: [PATCH 07/11] raptor: drop the USB webcam before reboot; force dwc2
  soft connect
 
 K10raptor-webcam runs on reboot (rcK) and sysupgrade (stop_services):
@@ -117,6 +117,3 @@ index 768e40f..3db2a1c 100644
  	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S33raptor-privacy \
  		$(TARGET_DIR)/etc/init.d/S33raptor-privacy
  	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-image.html \
--- 
-2.54.0.windows.1
-

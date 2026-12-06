@@ -1,0 +1,846 @@
+From 3b26a0c265f95f5636c4fc3dc4d1c9568bc400f9 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 05:51:52 -0600
+Subject: [PATCH 09/11] raptor: [rect] rectified YUYV view for TV ambient
+ lighting
+
+Raptor patch 0007: rvd straightens a configured quadrilateral (lens +
+perspective) into a small YUYV image on ring "rect", which rwc offers
+over USB via [webcam] yuyv_streams.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+---
+ .../0007-rvd-rect-rectified-yuyv-view.patch   | 823 ++++++++++++++++++
+ 1 file changed, 823 insertions(+)
+ create mode 100644 package/thingino-raptor/0007-rvd-rect-rectified-yuyv-view.patch
+
+diff --git a/package/thingino-raptor/0007-rvd-rect-rectified-yuyv-view.patch b/package/thingino-raptor/0007-rvd-rect-rectified-yuyv-view.patch
+new file mode 100644
+index 0000000..3e39914
+--- /dev/null
++++ b/package/thingino-raptor/0007-rvd-rect-rectified-yuyv-view.patch
+@@ -0,0 +1,823 @@
++From d167c8f73bfbc0edaa4c054eab34fa32bca94b93 Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 5 Dec 2026 05:51:52 -0600
++Subject: [PATCH] rvd: [rect] rectified YUYV view of a quadrilateral (TV
++ ambient lighting)
++
++A camera filmed a TV from the ceiling for Hyperion: a barrel lens bows the
++screen edges and the angle makes it a trapezoid, so a rectangular crop in
++Hyperion either loses the screen edges (where the LEDs take their colour)
++or takes in the wall.
++
++[rect] enabled = true starts a thread that reads NV12 frames from one
++stream's framesource channel (frame depth held, like JZDL), maps the
++configured quadrilateral to an upright width x height image through a
++lookup table built once (one-parameter division lens model around the
++frame centre, then a homography from the undistorted corners), and
++publishes packed YUYV on ring "rect". rwc already offers raw YUYV rings
++listed in [webcam] yuyv_streams.
++
++The lens inverse is the closed-form root of ru = rd / (1 + k rd^2):
++fixed-point iteration converged poorly near the corners (7 px off at
++k = -0.43). Save raw is refused on the channel [rect] holds, and [rect]
++refuses or stops on a channel JZDL owns: two depth users crash the SDK.
++
++tests/test_rect_map.c: identity, scaling, corners, lens straightening,
++bad input, NV12->YUYV remap with padded stride, point parsing. 576/576.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++Signed-off-by: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++---
++ config/raptor.conf    |  17 ++++
++ rvd/Makefile          |   2 +-
++ rvd/rvd.h             |   8 ++
++ rvd/rvd_ctrl.c        |   3 +
++ rvd/rvd_frame_loop.c  |   6 ++
++ rvd/rvd_rect.c        | 210 ++++++++++++++++++++++++++++++++++++++++++
++ rvd/rvd_rect_map.c    | 168 +++++++++++++++++++++++++++++++++
++ rvd/rvd_rect_map.h    |  47 ++++++++++
++ tests/Makefile        |   1 +
++ tests/main.c          |   2 +
++ tests/test_ctrl.c     |   7 ++
++ tests/test_rect_map.c | 171 ++++++++++++++++++++++++++++++++++
++ 12 files changed, 641 insertions(+), 1 deletion(-)
++ create mode 100644 rvd/rvd_rect.c
++ create mode 100644 rvd/rvd_rect_map.c
++ create mode 100644 rvd/rvd_rect_map.h
++ create mode 100644 tests/test_rect_map.c
++
++diff --git a/config/raptor.conf b/config/raptor.conf
++index c139bd5..69624ab 100644
++--- a/config/raptor.conf
+++++ b/config/raptor.conf
++@@ -628,6 +628,23 @@ sign = false                  # Ed25519 hash-chain provenance signing (verify: r
++ # buffers = 4                 # V4L2 buffer count
++ # audio = true                # enable USB microphone
++ # audio_stream = audio        # audio ring (requires codec = l16 in [audio])
+++# yuyv_streams =              # raw YUYV rings to offer, e.g. rect (see [rect])
+++
+++[rect]
+++# Rectified view of one quadrilateral, e.g. a TV filmed from the ceiling for
+++# ambient lighting: lens + perspective corrected to an upright width x height
+++# image, published as YUYV on ring "rect". Offer it over USB with
+++# [webcam] yuyv_streams = rect. Corners are where the quad's corners appear in
+++# the camera image, as fractions of its width and height (after flip).
+++# enabled = false
+++# stream = 1                  # source stream (its framesource frames, NV12)
+++# width = 160                 # output size, even
+++# height = 90
+++# lens_k = 0                  # division-model lens term; barrel lenses < 0
+++# tl = 0,0                    # top-left corner x,y (0..1)
+++# tr = 1,0
+++# br = 1,1
+++# bl = 0,1
++ 
++ [webtorrent]
++ # enabled = false
++diff --git a/rvd/Makefile b/rvd/Makefile
++index fb9d2c1..675be8e 100644
++--- a/rvd/Makefile
+++++ b/rvd/Makefile
++@@ -1,4 +1,4 @@
++-SRCS := rvd_main.c rvd_pipeline.c rvd_frame_loop.c rvd_ctrl.c rvd_osd.c rvd_osd_pos.c rvd_osd_pool.c rvd_ivs.c rvd_ring_size.c rvd_frame_result.c rvd_ivs_raw.c
+++SRCS := rvd_main.c rvd_pipeline.c rvd_frame_loop.c rvd_ctrl.c rvd_osd.c rvd_osd_pos.c rvd_osd_pool.c rvd_ivs.c rvd_ring_size.c rvd_frame_result.c rvd_ivs_raw.c rvd_rect.c rvd_rect_map.c
++ OBJS := $(SRCS:.c=.o)
++ BIN  := rvd
++ 
++diff --git a/rvd/rvd.h b/rvd/rvd.h
++index 75cb2bf..ce2fb4a 100644
++--- a/rvd/rvd.h
+++++ b/rvd/rvd.h
++@@ -217,6 +217,9 @@ struct rvd_state {
++ 	/* save raw on the JZDL thread's channel: that thread owns the channel's
++ 	 * frame depth, so it copies one frame for the requester (rvd_ivs_grab_raw) */
++ 	rvd_ivs_raw_t ivs_raw;
+++
+++	/* [rect]: rectified YUYV view of one quadrilateral (rvd_rect.c) */
+++	void *rect;
++ };
++ 
++ /* rvd_pipeline.c */
++@@ -288,6 +291,11 @@ void rvd_ivs_resume(rvd_state_t *st);
++ void rvd_ivs_deinit(rvd_state_t *st);
++ void *rvd_ivs_thread(void *arg);
++ bool rvd_ivs_owns_fs(rvd_state_t *st, int fs_chn);
+++
+++/* rvd_rect.c */
+++int rvd_rect_start(rvd_state_t *st);
+++void rvd_rect_stop(rvd_state_t *st);
+++bool rvd_rect_owns_fs(rvd_state_t *st, int fs_chn);
++ int rvd_ivs_grab_raw(rvd_state_t *st, uint8_t *buf, size_t cap, uint32_t *size, uint32_t *w,
++ 		     uint32_t *h, int timeout_ms);
++ 
++diff --git a/rvd/rvd_ctrl.c b/rvd/rvd_ctrl.c
++index 817dcab..2a10a8b 100644
++--- a/rvd/rvd_ctrl.c
+++++ b/rvd/rvd_ctrl.c
++@@ -2297,6 +2297,9 @@ static int handle_pipeline_cmd(const char *cmd, const char *cmd_json, rvd_state_
++ 			int fs_chn = st->streams[jpeg_ch].fs_chn;
++ 			if (rvd_ivs_owns_fs(st, fs_chn))
++ 				return rvd_ctrl_save_raw_ivs(st, jpeg_ch, file, resp, resp_size);
+++			if (rvd_rect_owns_fs(st, fs_chn))
+++				return rss_ctrl_resp_error(resp, resp_size,
+++							   "channel in use by [rect]; use another");
++ 			int ret = RSS_HAL_CALL(st->ops, fs_set_frame_depth, st->hal_ctx, fs_chn, 1);
++ 			if (ret == RSS_ERR_NOTSUP)
++ 				return rss_ctrl_resp_error(resp, resp_size,
++diff --git a/rvd/rvd_frame_loop.c b/rvd/rvd_frame_loop.c
++index 8b497c9..5a7084f 100644
++--- a/rvd/rvd_frame_loop.c
+++++ b/rvd/rvd_frame_loop.c
++@@ -545,6 +545,9 @@ void rvd_frame_loop(rvd_state_t *st, volatile sig_atomic_t *running)
++ 		pthread_attr_destroy(&ivs_attr);
++ 	}
++ 
+++	if (rvd_rect_start(st) != 0)
+++		RSS_ERROR("rect view not started (see above)");
+++
++ 	/* Main thread: handle control socket */
++ 	int epoll_fd = epoll_create1(EPOLL_CLOEXEC);
++ 	if (epoll_fd < 0)
++@@ -631,6 +634,9 @@ void rvd_frame_loop(rvd_state_t *st, volatile sig_atomic_t *running)
++ 		}
++ 	}
++ 
+++	/* The rect thread holds a framesource depth: gone before FS stops */
+++	rvd_rect_stop(st);
+++
++ 	/* Stop all encoder threads + disable FS + stop enc */
++ 	for (int i = 0; i < st->stream_count; i++)
++ 		rvd_stream_stop(st, i);
++diff --git a/rvd/rvd_rect.c b/rvd/rvd_rect.c
++new file mode 100644
++index 0000000..a2456e4
++--- /dev/null
+++++ b/rvd/rvd_rect.c
++@@ -0,0 +1,210 @@
+++/*
+++ * rvd_rect.c -- rectified view of one quadrilateral (a TV screen), as YUYV
+++ *
+++ * [rect] enabled = true reads NV12 frames from one stream's framesource
+++ * channel, maps the configured quadrilateral (lens + perspective, see
+++ * rvd_rect_map.h) to an upright width x height image and publishes it as
+++ * packed YUYV on the "rect" ring. rwc offers it to a USB host when the ring
+++ * is listed in [webcam] yuyv_streams.
+++ *
+++ * The channel's frame depth is held for as long as the thread runs, like the
+++ * JZDL thread, so a channel that JZDL owns is refused, and save raw is refused
+++ * on this one (a second depth user crashes the SDK).
+++ */
+++
+++#include <errno.h>
+++#include <stdlib.h>
+++#include <string.h>
+++#include <unistd.h>
+++
+++#include "rvd.h"
+++#include "rvd_rect_map.h"
+++
+++#define RECT_RING   "rect"
+++#define RECT_SLOTS  4
+++#define RECT_STREAM 0x20 /* stream_id in the ring header */
+++#define RECT_CODEC  0x56595559 /* 'YUYV': raw, not an rss_codec_t */
+++
+++typedef struct {
+++	rvd_state_t *st;
+++	pthread_t tid;
+++	_Atomic bool run;
+++	int stream; /* source video stream index */
+++	int fs_chn;
+++	int ow, oh;
+++	rvd_rect_geom_t geom;
+++	rvd_rect_map_t map;
+++	rss_ring_t *ring;
+++	uint8_t *out;
+++	uint32_t frames, size_skips;
+++} rvd_rect_t;
+++
+++static int parse_geom(rss_config_t *cfg, rvd_rect_geom_t *g)
+++{
+++	static const char *const keys[4] = {"tl", "tr", "br", "bl"};
+++	const char *k = rss_config_get_str(cfg, "rect", "lens_k", "0");
+++	char *end;
+++	g->k = strtod(k, &end);
+++	if (end == k || g->k < -1.5 || g->k > 1.5) {
+++		RSS_ERROR("rect: lens_k '%s' is not a number in -1.5..1.5", k);
+++		return -1;
+++	}
+++	for (int i = 0; i < 4; i++) {
+++		const char *s = rss_config_get_str(cfg, "rect", keys[i], NULL);
+++		if (rvd_rect_parse_point(s, g->corner[i]) != 0) {
+++			RSS_ERROR("rect: %s = '%s': need x,y as fractions of the frame (0..1)",
+++				  keys[i], s ? s : "");
+++			return -1;
+++		}
+++	}
+++	return 0;
+++}
+++
+++static void *rect_thread(void *arg)
+++{
+++	rvd_rect_t *r = arg;
+++	rvd_state_t *st = r->st;
+++	int fps = st->streams[r->stream].enc_cfg.fps_num ? (int)st->streams[r->stream].enc_cfg.fps_num : 30;
+++
+++	if (RSS_HAL_CALL(st->ops, fs_set_frame_depth, st->hal_ctx, r->fs_chn, 1) != 0)
+++		RSS_WARN("rect: SetFrameDepth(%d) failed, no frames will come", r->fs_chn);
+++	RSS_INFO("rect: %dx%d YUYV from stream%d (fs_chn %d) on ring '%s'", r->ow, r->oh, r->stream,
+++		 r->fs_chn, RECT_RING);
+++
+++	while (rss_running(st->running) && atomic_load(&r->run)) {
+++		void *frame = NULL;
+++		rss_frame_info_t info = {0};
+++		int ret = RSS_HAL_CALL(st->ops, fs_get_frame, st->hal_ctx, r->fs_chn, &frame, &info);
+++		if (ret != 0 || !frame || !info.virt_addr) {
+++			usleep(20000);
+++			continue;
+++		}
+++		if (info.pixfmt != RSS_PIXFMT_NV12 || info.width < 2 || info.height < 2 ||
+++		    info.size < (uint32_t)info.width * info.height * 3 / 2) {
+++			RSS_HAL_CALL(st->ops, fs_release_frame, st->hal_ctx, r->fs_chn, frame);
+++			if (r->size_skips++ == 0)
+++				RSS_WARN("rect: unexpected frame (fmt %d, %ux%u, %u bytes)", info.pixfmt,
+++					 info.width, info.height, info.size);
+++			usleep(20000);
+++			continue;
+++		}
+++		if (info.width != r->map.sw || info.height != r->map.sh) {
+++			rvd_rect_map_free(&r->map);
+++			if (rvd_rect_map_build(&r->map, &r->geom, info.width, info.height, r->ow, r->oh) !=
+++			    0) {
+++				RSS_HAL_CALL(st->ops, fs_release_frame, st->hal_ctx, r->fs_chn, frame);
+++				RSS_ERROR("rect: cannot build the map for %ux%u", info.width, info.height);
+++				break;
+++			}
+++			RSS_INFO("rect: map built for %ux%u source", info.width, info.height);
+++		}
+++		/* NV12: the y plane is two thirds of the frame; its row length
+++		 * is the stride (the SDK may pad rows) */
+++		int stride = (int)(info.size * 2 / 3 / info.height);
+++		const uint8_t *y = info.virt_addr;
+++		rvd_rect_remap_nv12_yuyv(&r->map, y, y + (size_t)stride * info.height, stride, r->out);
+++		int64_t ts = info.timestamp ? info.timestamp : rss_timestamp_us();
+++		RSS_HAL_CALL(st->ops, fs_release_frame, st->hal_ctx, r->fs_chn, frame);
+++
+++		rss_ring_publish(r->ring, r->out, (uint32_t)r->ow * r->oh * 2, ts, 0, 1, RSS_SRC_SEQ_NONE);
+++		r->frames++;
+++		if (rvd_ivs_owns_fs(st, r->fs_chn)) {
+++			RSS_ERROR("rect: JZDL took fs_chn %d; stopping", r->fs_chn);
+++			break;
+++		}
+++	}
+++
+++	RSS_HAL_CALL(st->ops, fs_set_frame_depth, st->hal_ctx, r->fs_chn, 0);
+++	RSS_INFO("rect: thread exiting after %u frames (%d fps source)", r->frames, fps);
+++	return NULL;
+++}
+++
+++int rvd_rect_start(rvd_state_t *st)
+++{
+++	rss_config_t *cfg = st->cfg;
+++	if (!rss_config_get_bool(cfg, "rect", "enabled", false))
+++		return 0;
+++
+++	rvd_rect_t *r = calloc(1, sizeof(*r));
+++	if (!r)
+++		return -1;
+++	r->st = st;
+++	r->stream = rss_config_get_int(cfg, "rect", "stream", 1);
+++	r->ow = rss_config_get_int(cfg, "rect", "width", 160);
+++	r->oh = rss_config_get_int(cfg, "rect", "height", 90);
+++	if (r->stream < 0 || r->stream >= st->stream_count || r->ow < 16 || r->oh < 16 ||
+++	    (r->ow & 1) || (r->oh & 1) || r->ow > 1280 || r->oh > 720) {
+++		RSS_ERROR("rect: bad stream %d or size %dx%d (even, 16..1280 x 16..720)", r->stream,
+++			  r->ow, r->oh);
+++		goto fail;
+++	}
+++	if (parse_geom(cfg, &r->geom) != 0)
+++		goto fail;
+++	r->fs_chn = st->streams[r->stream].fs_chn;
+++	if (rvd_ivs_owns_fs(st, r->fs_chn)) {
+++		RSS_ERROR("rect: fs_chn %d belongs to JZDL; use another stream", r->fs_chn);
+++		goto fail;
+++	}
+++	/* Check the geometry now, against the stream's configured size, so a
+++	 * bad config fails at start rather than on the first frame */
+++	int sw = st->streams[r->stream].enc_cfg.width, sh = st->streams[r->stream].enc_cfg.height;
+++	if (rvd_rect_map_build(&r->map, &r->geom, sw, sh, r->ow, r->oh) != 0) {
+++		RSS_ERROR("rect: the corners and lens_k give no usable mapping");
+++		goto fail;
+++	}
+++
+++	size_t fsz = (size_t)r->ow * r->oh * 2;
+++	r->out = malloc(fsz);
+++	r->ring = rss_ring_create(RECT_RING, RECT_SLOTS, (uint32_t)(fsz * (RECT_SLOTS + 2)));
+++	if (!r->out || !r->ring) {
+++		RSS_ERROR("rect: no memory for the ring or frame");
+++		goto fail;
+++	}
+++	rss_ring_set_stream_info(r->ring, RECT_STREAM, RECT_CODEC, r->ow, r->oh,
+++				 st->streams[r->stream].enc_cfg.fps_num ?
+++					 st->streams[r->stream].enc_cfg.fps_num : 30,
+++				 st->streams[r->stream].enc_cfg.fps_den ?
+++					 st->streams[r->stream].enc_cfg.fps_den : 1,
+++				 0, 0);
+++
+++	atomic_store(&r->run, true);
+++	pthread_attr_t attr;
+++	pthread_attr_init(&attr);
+++	pthread_attr_setstacksize(&attr, 64 * 1024);
+++	int ret = pthread_create(&r->tid, &attr, rect_thread, r);
+++	pthread_attr_destroy(&attr);
+++	if (ret != 0) {
+++		RSS_ERROR("rect: pthread_create failed: %s", strerror(ret));
+++		goto fail;
+++	}
+++	st->rect = r;
+++	return 0;
+++
+++fail:
+++	if (r->ring)
+++		rss_ring_destroy(r->ring);
+++	free(r->out);
+++	rvd_rect_map_free(&r->map);
+++	free(r);
+++	return -1;
+++}
+++
+++void rvd_rect_stop(rvd_state_t *st)
+++{
+++	rvd_rect_t *r = st->rect;
+++	if (!r)
+++		return;
+++	atomic_store(&r->run, false);
+++	pthread_join(r->tid, NULL);
+++	rss_ring_destroy(r->ring);
+++	free(r->out);
+++	rvd_rect_map_free(&r->map);
+++	free(r);
+++	st->rect = NULL;
+++}
+++
+++bool rvd_rect_owns_fs(rvd_state_t *st, int fs_chn)
+++{
+++	rvd_rect_t *r = st->rect;
+++	return r && r->fs_chn == fs_chn;
+++}
++diff --git a/rvd/rvd_rect_map.c b/rvd/rvd_rect_map.c
++new file mode 100644
++index 0000000..f7209bb
++--- /dev/null
+++++ b/rvd/rvd_rect_map.c
++@@ -0,0 +1,168 @@
+++/*
+++ * rvd_rect_map.c -- lens + perspective rectification lookup table
+++ */
+++
+++#include "rvd_rect_map.h"
+++
+++#include <math.h>
+++#include <stdlib.h>
+++#include <string.h>
+++
+++#define FRAC 8
+++
+++/* Solve the 8x8 system for the homography mapping (0,0),(ow,0),(ow,oh),(0,oh)
+++ * to dst[4], by Gaussian elimination with partial pivoting. */
+++static int homography(double ow, double oh, const double dst[4][2], double h[9])
+++{
+++	const double src[4][2] = {{0, 0}, {ow, 0}, {ow, oh}, {0, oh}};
+++	double a[8][9];
+++	for (int i = 0; i < 4; i++) {
+++		double x = src[i][0], y = src[i][1], u = dst[i][0], v = dst[i][1];
+++		double r0[9] = {x, y, 1, 0, 0, 0, -u * x, -u * y, u};
+++		double r1[9] = {0, 0, 0, x, y, 1, -v * x, -v * y, v};
+++		memcpy(a[2 * i], r0, sizeof(r0));
+++		memcpy(a[2 * i + 1], r1, sizeof(r1));
+++	}
+++	for (int c = 0; c < 8; c++) {
+++		int p = c;
+++		for (int r = c + 1; r < 8; r++)
+++			if (fabs(a[r][c]) > fabs(a[p][c]))
+++				p = r;
+++		if (fabs(a[p][c]) < 1e-12)
+++			return -1;
+++		if (p != c)
+++			for (int j = 0; j < 9; j++) {
+++				double t = a[c][j];
+++				a[c][j] = a[p][j];
+++				a[p][j] = t;
+++			}
+++		for (int r = 0; r < 8; r++) {
+++			if (r == c)
+++				continue;
+++			double f = a[r][c] / a[c][c];
+++			for (int j = c; j < 9; j++)
+++				a[r][j] -= f * a[c][j];
+++		}
+++	}
+++	for (int i = 0; i < 8; i++)
+++		h[i] = a[i][8] / a[i][i];
+++	h[8] = 1;
+++	return 0;
+++}
+++
+++int rvd_rect_map_build(rvd_rect_map_t *m, const rvd_rect_geom_t *g, int sw, int sh, int ow, int oh)
+++{
+++	memset(m, 0, sizeof(*m));
+++	if (sw < 2 || sh < 2 || ow < 2 || oh < 1 || (ow & 1) || ow > 4096 || oh > 4096)
+++		return -1;
+++
+++	double cx = sw / 2.0, cy = sh / 2.0, R = hypot(cx, cy), k = g->k;
+++
+++	/* corners into undistorted pixel space */
+++	double cu[4][2];
+++	for (int i = 0; i < 4; i++) {
+++		double dx = (g->corner[i][0] * sw - cx) / R, dy = (g->corner[i][1] * sh - cy) / R;
+++		double s = 1 + k * (dx * dx + dy * dy);
+++		if (s <= 0.05)
+++			return -1;
+++		cu[i][0] = cx + R * dx / s;
+++		cu[i][1] = cy + R * dy / s;
+++	}
+++	double h[9];
+++	if (homography(ow, oh, cu, h) != 0)
+++		return -1;
+++
+++	m->lut = malloc(sizeof(int32_t) * 2 * (size_t)ow * oh);
+++	if (!m->lut)
+++		return -1;
+++	m->sw = sw;
+++	m->sh = sh;
+++	m->ow = ow;
+++	m->oh = oh;
+++
+++	double xmax = sw - 1.001, ymax = sh - 1.001;
+++	for (int oy = 0; oy < oh; oy++) {
+++		for (int ox = 0; ox < ow; ox++) {
+++			double px = ox + 0.5, py = oy + 0.5;
+++			double w = h[6] * px + h[7] * py + h[8];
+++			double ux = (h[0] * px + h[1] * py + h[2]) / w;
+++			double uy = (h[3] * px + h[4] * py + h[5]) / w;
+++			/* back through the lens: ru = rd / (1 + k rd^2) is a
+++			 * quadratic in rd; take the root that tends to ru as k -> 0 */
+++			double dux = (ux - cx) / R, duy = (uy - cy) / R, dx = dux, dy = duy;
+++			double ru = hypot(dux, duy), disc = 1 - 4 * k * ru * ru;
+++			if (k != 0 && ru > 1e-12 && disc >= 0) {
+++				double scale = (1 - sqrt(disc)) / (2 * k * ru) / ru;
+++				dx = dux * scale;
+++				dy = duy * scale;
+++			}
+++			double sx = cx + R * dx - 0.5, sy = cy + R * dy - 0.5;
+++			sx = sx < 0 ? 0 : sx > xmax ? xmax : sx;
+++			sy = sy < 0 ? 0 : sy > ymax ? ymax : sy;
+++			int32_t *e = &m->lut[2 * ((size_t)oy * ow + ox)];
+++			e[0] = (int32_t)lround(sx * (1 << FRAC));
+++			e[1] = (int32_t)lround(sy * (1 << FRAC));
+++		}
+++	}
+++	return 0;
+++}
+++
+++void rvd_rect_map_free(rvd_rect_map_t *m)
+++{
+++	free(m->lut);
+++	memset(m, 0, sizeof(*m));
+++}
+++
+++static inline uint8_t bilerp(const uint8_t *p, int stride, int step, int32_t fx, int32_t fy)
+++{
+++	/* fx, fy: 8 fractional bits; step: bytes between horizontal neighbours */
+++	int x = fx >> FRAC, y = fy >> FRAC, ax = fx & 255, ay = fy & 255;
+++	const uint8_t *r0 = p + (size_t)y * stride + (size_t)x * step, *r1 = r0 + stride;
+++	int top = r0[0] * (256 - ax) + r0[step] * ax;
+++	int bot = r1[0] * (256 - ax) + r1[step] * ax;
+++	return (uint8_t)((top * (256 - ay) + bot * ay + 32768) >> 16);
+++}
+++
+++void rvd_rect_remap_nv12_yuyv(const rvd_rect_map_t *m, const uint8_t *y, const uint8_t *uv,
+++			      int stride, uint8_t *out)
+++{
+++	/* chroma plane is half size: clamp so its +1 neighbour stays inside */
+++	int32_t cxmax = (((m->sw / 2) - 1) << FRAC) - 1, cymax = (((m->sh / 2) - 1) << FRAC) - 1;
+++	for (int oy = 0; oy < m->oh; oy++) {
+++		const int32_t *e = &m->lut[2 * (size_t)oy * m->ow];
+++		uint8_t *o = out + (size_t)oy * m->ow * 2;
+++		for (int ox = 0; ox < m->ow; ox += 2, e += 4, o += 4) {
+++			o[0] = bilerp(y, stride, 1, e[0], e[1]);
+++			o[2] = bilerp(y, stride, 1, e[2], e[3]);
+++			/* chroma at the pair's midpoint, in half-resolution
+++			 * samples (centres at (2i + 0.5) in luma pixels) */
+++			int32_t cx = ((e[0] + e[2]) / 2 - (1 << (FRAC - 1))) / 2;
+++			int32_t cy = (e[1] - (1 << (FRAC - 1))) / 2;
+++			cx = cx < 0 ? 0 : cx > cxmax ? cxmax : cx;
+++			cy = cy < 0 ? 0 : cy > cymax ? cymax : cy;
+++			o[1] = bilerp(uv, stride, 2, cx, cy);
+++			o[3] = bilerp(uv + 1, stride, 2, cx, cy);
+++		}
+++	}
+++}
+++
+++int rvd_rect_parse_point(const char *s, double xy[2])
+++{
+++	if (!s)
+++		return -1;
+++	char *end;
+++	double x = strtod(s, &end);
+++	if (end == s || *end != ',')
+++		return -1;
+++	const char *t = end + 1;
+++	double y = strtod(t, &end);
+++	if (end == t)
+++		return -1;
+++	while (*end == ' ' || *end == '\t')
+++		end++;
+++	if (*end || x < 0 || x > 1 || y < 0 || y > 1)
+++		return -1;
+++	xy[0] = x;
+++	xy[1] = y;
+++	return 0;
+++}
++diff --git a/rvd/rvd_rect_map.h b/rvd/rvd_rect_map.h
++new file mode 100644
++index 0000000..01b7746
++--- /dev/null
+++++ b/rvd/rvd_rect_map.h
++@@ -0,0 +1,47 @@
+++/*
+++ * rvd_rect_map.h -- lens + perspective rectification lookup table
+++ *
+++ * Maps a quadrilateral seen through a barrel lens (for example a TV screen
+++ * filmed from the ceiling for ambient lighting) to an upright rectangle.
+++ *
+++ * Lens: one-parameter division model around the frame centre, in units of
+++ * the half diagonal R: undistorted = c + R * d / (1 + k |d|^2), where d is
+++ * the distorted point's offset from the centre divided by R. Barrel lenses
+++ * have k < 0. Being normalised, k does not depend on the frame size.
+++ *
+++ * Perspective: the four corners, undistorted, define a homography from the
+++ * output rectangle.
+++ *
+++ * Pure functions, no I/O, so they are unit tested on the host
+++ * (tests/test_rect_map.c).
+++ */
+++#ifndef RVD_RECT_MAP_H
+++#define RVD_RECT_MAP_H
+++
+++#include <stdint.h>
+++
+++typedef struct {
+++	double k;	      /* lens division-model coefficient (0 = none) */
+++	double corner[4][2]; /* tl, tr, br, bl as fractions (0..1) of the source frame */
+++} rvd_rect_geom_t;
+++
+++typedef struct {
+++	int sw, sh;   /* source frame size */
+++	int ow, oh;   /* output size; ow is even */
+++	int32_t *lut; /* ow*oh (x, y) source positions, 8 fractional bits */
+++} rvd_rect_map_t;
+++
+++/* Build the table. 0, or -1 for bad sizes, a degenerate quadrilateral or
+++ * no memory. */
+++int rvd_rect_map_build(rvd_rect_map_t *m, const rvd_rect_geom_t *g, int sw, int sh, int ow, int oh);
+++void rvd_rect_map_free(rvd_rect_map_t *m);
+++
+++/* NV12 source (y plane, interleaved uv plane at half resolution, both with
+++ * the given stride) to packed YUYV output of m->ow x m->oh, bilinear. */
+++void rvd_rect_remap_nv12_yuyv(const rvd_rect_map_t *m, const uint8_t *y, const uint8_t *uv,
+++			      int stride, uint8_t *out);
+++
+++/* "x,y" with both in 0..1. 0, or -1. */
+++int rvd_rect_parse_point(const char *s, double xy[2]);
+++
+++#endif /* RVD_RECT_MAP_H */
++diff --git a/tests/Makefile b/tests/Makefile
++index c051b19..0b77ab4 100644
++--- a/tests/Makefile
+++++ b/tests/Makefile
++@@ -28,6 +28,7 @@ TEST_SRCS = main.c test_rtp_info.c test_rsd_net.c test_rsd_conn.c test_rsd_tls_i
++             test_frame_result.c ../rvd/rvd_frame_result.c \
++             test_ivs_poll.c test_ivs_rate.c \
++             test_ivs_raw.c ../rvd/rvd_ivs_raw.c \
+++            test_rect_map.c ../rvd/rvd_rect_map.c \
++             test_osd_pos.c ../rvd/rvd_osd_pos.c \
++             test_osd_pool.c ../rvd/rvd_osd_pool.c \
++             test_rmd_track.c test_rmd_tracker.c
++diff --git a/tests/main.c b/tests/main.c
++index c6aa225..2779ecb 100644
++--- a/tests/main.c
+++++ b/tests/main.c
++@@ -50,6 +50,7 @@ extern SUITE(streams_suite);
++ extern SUITE(ivs_poll_suite);
++ extern SUITE(ivs_rate_suite);
++ extern SUITE(ivs_raw_suite);
+++extern SUITE(rect_map_suite);
++ extern SUITE(rmd_track_suite);
++ extern SUITE(rmd_tracker_suite);
++ 
++@@ -108,6 +109,7 @@ int main(int argc, char **argv)
++ 	RUN_SUITE(ethcam_suite);
++ 	RUN_SUITE(ivs_rate_suite);
++ 	RUN_SUITE(ivs_raw_suite);
+++	RUN_SUITE(rect_map_suite);
++ 	RUN_SUITE(rmd_track_suite);
++ 	RUN_SUITE(rmd_tracker_suite);
++ 	GREATEST_MAIN_END();
++diff --git a/tests/test_ctrl.c b/tests/test_ctrl.c
++index ae7d14b..fe18f65 100644
++--- a/tests/test_ctrl.c
+++++ b/tests/test_ctrl.c
++@@ -348,6 +348,13 @@ bool rvd_ivs_owns_fs(rvd_state_t *st, int fs_chn)
++ 	return false;
++ }
++ 
+++bool rvd_rect_owns_fs(rvd_state_t *st, int fs_chn)
+++{
+++	(void)st;
+++	(void)fs_chn;
+++	return false;
+++}
+++
++ int rvd_ivs_grab_raw(rvd_state_t *st, uint8_t *buf, size_t cap, uint32_t *size, uint32_t *w,
++ 		     uint32_t *h, int timeout_ms)
++ {
++diff --git a/tests/test_rect_map.c b/tests/test_rect_map.c
++new file mode 100644
++index 0000000..2fb2009
++--- /dev/null
+++++ b/tests/test_rect_map.c
++@@ -0,0 +1,171 @@
+++/*
+++ * test_rect_map.c -- lens + perspective rectification table and remap
+++ */
+++
+++#include <math.h>
+++#include <stdlib.h>
+++#include <string.h>
+++
+++#include "greatest.h"
+++#include "../rvd/rvd_rect_map.h"
+++
+++#define SW 64
+++#define SH 36
+++
+++static const rvd_rect_geom_t identity = {
+++	.k = 0, .corner = {{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
+++
+++/* source pixel position (index coordinates) of output pixel (ox, oy) */
+++static void src_of(const rvd_rect_map_t *m, int ox, int oy, double *x, double *y)
+++{
+++	const int32_t *e = &m->lut[2 * ((size_t)oy * m->ow + ox)];
+++	*x = e[0] / 256.0;
+++	*y = e[1] / 256.0;
+++}
+++
+++TEST identity_maps_pixel_centres(void)
+++{
+++	rvd_rect_map_t m;
+++	ASSERT_EQ(0, rvd_rect_map_build(&m, &identity, SW, SH, SW, SH));
+++	for (int oy = 0; oy < SH; oy += 7)
+++		for (int ox = 0; ox < SW - 1; ox += 9) {
+++			double x, y;
+++			src_of(&m, ox, oy, &x, &y);
+++			ASSERT_IN_RANGE(ox, x, 0.01);
+++			ASSERT_IN_RANGE(oy, y, 0.01);
+++		}
+++	rvd_rect_map_free(&m);
+++	PASS();
+++}
+++
+++TEST half_size_samples_between_pixels(void)
+++{
+++	rvd_rect_map_t m;
+++	ASSERT_EQ(0, rvd_rect_map_build(&m, &identity, SW, SH, SW / 2, SH / 2));
+++	double x, y;
+++	src_of(&m, 3, 2, &x, &y);
+++	/* output centre 3.5 -> source 7.0 -> index 6.5 */
+++	ASSERT_IN_RANGE(6.5, x, 0.01);
+++	ASSERT_IN_RANGE(4.5, y, 0.01);
+++	rvd_rect_map_free(&m);
+++	PASS();
+++}
+++
+++TEST corners_land_on_the_quad(void)
+++{
+++	/* a sub-rectangle: output corners must sample at its corners */
+++	rvd_rect_geom_t g = {.k = 0, .corner = {{0.25, 0.25}, {0.75, 0.25}, {0.75, 0.75}, {0.25, 0.75}}};
+++	rvd_rect_map_t m;
+++	ASSERT_EQ(0, rvd_rect_map_build(&m, &g, 400, 200, 100, 50));
+++	double x, y;
+++	src_of(&m, 0, 0, &x, &y);
+++	ASSERT_IN_RANGE(100.0 + 0.5 * 2 - 0.5, x, 0.05);
+++	ASSERT_IN_RANGE(50.0 + 0.5 * 2 - 0.5, y, 0.05);
+++	src_of(&m, 99, 49, &x, &y);
+++	ASSERT_IN_RANGE(300.0 - 0.5 * 2 - 0.5, x, 0.05);
+++	ASSERT_IN_RANGE(150.0 - 0.5 * 2 - 0.5, y, 0.05);
+++	rvd_rect_map_free(&m);
+++	PASS();
+++}
+++
+++TEST lens_straightens_a_bowed_edge(void)
+++{
+++	/* Distort a straight top edge with the forward model, then check that
+++	 * the table with the same k maps the output's top row onto it. */
+++	double k = -0.43, cx = 320, cy = 180, R = hypot(cx, cy);
+++	/* undistorted corners of the TV (pixels), then distorted (camera image) */
+++	double cu[4][2] = {{-60, 80}, {700, 80}, {560, 330}, {80, 340}}, cd[4][2];
+++	rvd_rect_geom_t g = {.k = k};
+++	for (int i = 0; i < 4; i++) {
+++		double dux = (cu[i][0] - cx) / R, duy = (cu[i][1] - cy) / R;
+++		double ru = hypot(dux, duy), sc = (1 - sqrt(1 - 4 * k * ru * ru)) / (2 * k * ru) / ru;
+++		double dx = dux * sc, dy = duy * sc;
+++		cd[i][0] = cx + R * dx;
+++		cd[i][1] = cy + R * dy;
+++		g.corner[i][0] = cd[i][0] / 640;
+++		g.corner[i][1] = cd[i][1] / 360;
+++	}
+++	rvd_rect_map_t m;
+++	ASSERT_EQ(0, rvd_rect_map_build(&m, &g, 640, 360, 160, 90));
+++	/* every top-row sample, undistorted, lies near the straight line y=80
+++	 * (half an output row down: the row centre) */
+++	for (int ox = 0; ox < 160; ox += 10) {
+++		double x, y;
+++		src_of(&m, ox, 0, &x, &y);
+++		x += 0.5;
+++		y += 0.5;
+++		double dx = (x - cx) / R, dy = (y - cy) / R, s = 1 + k * (dx * dx + dy * dy);
+++		double uy = cy + R * dy / s;
+++		ASSERT_IN_RANGEm("top row not straight after undistort", 80.0 + 250.0 / 90 / 2, uy, 3.0);
+++	}
+++	rvd_rect_map_free(&m);
+++	PASS();
+++}
+++
+++TEST rejects_bad_input(void)
+++{
+++	rvd_rect_map_t m;
+++	ASSERT_EQ(-1, rvd_rect_map_build(&m, &identity, SW, SH, 7, 4)); /* odd width */
+++	rvd_rect_geom_t flat = {.k = 0, .corner = {{0.2, 0.5}, {0.4, 0.5}, {0.6, 0.5}, {0.8, 0.5}}};
+++	ASSERT_EQ(-1, rvd_rect_map_build(&m, &flat, SW, SH, 16, 8));
+++	rvd_rect_geom_t wild = {.k = -2.0, .corner = {{0, 0}, {1, 0}, {1, 1}, {0, 1}}};
+++	ASSERT_EQ(-1, rvd_rect_map_build(&m, &wild, SW, SH, 16, 8));
+++	PASS();
+++}
+++
+++TEST remap_copies_flat_colour_and_gradient(void)
+++{
+++	/* NV12 with stride > width; luma is a horizontal ramp, chroma flat */
+++	int stride = SW + 16;
+++	uint8_t *buf = malloc((size_t)stride * SH * 3 / 2);
+++	uint8_t *y = buf, *uv = buf + (size_t)stride * SH;
+++	for (int r = 0; r < SH; r++)
+++		for (int c = 0; c < stride; c++)
+++			y[r * stride + c] = (uint8_t)(c < SW ? c * 4 : 0);
+++	for (int r = 0; r < SH / 2; r++)
+++		for (int c = 0; c < stride; c += 2) {
+++			uv[r * stride + c] = 90;
+++			uv[r * stride + c + 1] = 200;
+++		}
+++	rvd_rect_map_t m;
+++	ASSERT_EQ(0, rvd_rect_map_build(&m, &identity, SW, SH, SW, SH));
+++	uint8_t *out = malloc((size_t)SW * SH * 2);
+++	rvd_rect_remap_nv12_yuyv(&m, y, uv, stride, out);
+++	for (int r = 0; r < SH; r += 5)
+++		for (int c = 0; c < SW - 2; c += 2) {
+++			const uint8_t *p = out + ((size_t)r * SW + c) * 2;
+++			ASSERT_IN_RANGE(c * 4, p[0], 1);
+++			ASSERT_IN_RANGE((c + 1) * 4, p[2], 1);
+++			ASSERT_EQ(90, p[1]);
+++			ASSERT_EQ(200, p[3]);
+++		}
+++	free(out);
+++	free(buf);
+++	rvd_rect_map_free(&m);
+++	PASS();
+++}
+++
+++TEST parse_point(void)
+++{
+++	double p[2];
+++	ASSERT_EQ(0, rvd_rect_parse_point("0.0248,0.2870", p));
+++	ASSERT_IN_RANGE(0.0248, p[0], 1e-9);
+++	ASSERT_IN_RANGE(0.2870, p[1], 1e-9);
+++	ASSERT_EQ(0, rvd_rect_parse_point("1,0 ", p));
+++	ASSERT_EQ(-1, rvd_rect_parse_point("0.5", p));
+++	ASSERT_EQ(-1, rvd_rect_parse_point("0.5,x", p));
+++	ASSERT_EQ(-1, rvd_rect_parse_point("1.2,0.5", p));
+++	ASSERT_EQ(-1, rvd_rect_parse_point(NULL, p));
+++	PASS();
+++}
+++
+++SUITE(rect_map_suite)
+++{
+++	RUN_TEST(identity_maps_pixel_centres);
+++	RUN_TEST(half_size_samples_between_pixels);
+++	RUN_TEST(corners_land_on_the_quad);
+++	RUN_TEST(lens_straightens_a_bowed_edge);
+++	RUN_TEST(rejects_bad_input);
+++	RUN_TEST(remap_copies_flat_colour_and_gradient);
+++	RUN_TEST(parse_point);
+++}
++-- 
++2.54.0.windows.1
++
