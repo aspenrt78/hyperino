@@ -349,3 +349,19 @@ Flashed 2026-12-05 17:32 (user approved, image sha256 `80b499cc…1eb3`); both w
 booted from flash, raptor.conf unchanged (md5 match with `backups/raptor.conf.20261205-pre-0008`).
 HW check: V4L off 10 s → rwc logged one `host stopped reading; restarting the stream until it
 does` and retried quietly; V4L on → new PROBE/COMMIT, streaming at once, Hyperion active.
+
+## Phase 5: Webcam / Hyperion web page (thingino `a2b20a9` + `623197e`, HW 2026-12-05)
+
+Streamer > Webcam / Hyperion (`/streamer-hyperion.html`, backend `/x/json-hyperion.cgi`):
+corner editor over the ch1 picture with a lens slider, a browser-side preview of the 160x90
+straightened view (JS port of `rvd_rect_map.c`, matches the C table to 0.002 px), live
+exposure / brightness / saturation / DRC / WB sliders, USB/Hyperion status (host stalls
+included), and Save. Raptor patch 0009 adds `rvd get-rect` / `set-rect`: the new table is
+built on the control thread and swapped in between frames; a geometry with no usable mapping
+is refused and the old view stays. Unit tests 580/580.
+Writes need `Content-Type: application/x-hyperion-form` (CSRF guard; uhttpd does not pass
+custom headers such as X-Requested-With to CGIs, so the first build refused every write).
+HW (flashed 19:13, user approved): set-rect live at 30 fps with no USB interruption and no
+host stall; degenerate corners refused; CGI GET/POST over HTTPS with the API key; plain form
+POST → 415; Save rewrote only changed keys. The `623197e` CGI/JS fix was copied onto the
+camera's /var/www for this test and is in the next build. Not yet tried: dragging in a browser.
