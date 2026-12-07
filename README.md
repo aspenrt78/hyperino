@@ -1,4 +1,4 @@
-<p align="center"><img src="art/hyperino-banner.png" alt="Hyperino" width="100%"></p>
+<p align="center"><img src="Hyperino-brand-assets/hyperino-text-logo.png" alt="Hyperino" width="100%"></p>
 
 # Hyperino
 
@@ -105,7 +105,7 @@ Detailed lab notes, every result labelled *compiled*, *simulated*, *unit-tested*
 |---|---|
 | [`docs/`](docs/) | Audit and plan, flashing and recovery, hardware tests, status |
 | [`patches/thingino-firmware/`](patches/thingino-firmware/) | The patch series against Thingino (it carries the Raptor patches) |
-| [`art/`](art/) | Logo and banners |
+| [`Hyperino-brand-assets/`](Hyperino-brand-assets/) | Logos, icon and favicons |
 
 The code is meant to go upstream into [Thingino](https://github.com/themactep/thingino-firmware) and
 [Raptor](https://github.com/gtxaspec/raptor) so that any Thingino camera with a USB port can do this.
@@ -121,4 +121,4 @@ cameras), [Raptor](https://github.com/gtxaspec/raptor) (its streaming stack) and
 - **This repository** (docs and anything new): [MIT](LICENSE). Keep the copyright notice when you reuse it.
 - **Patches to Raptor and raptor-hal** stay under those projects' licence, **GPL-3.0**; patches to
   Thingino follow Thingino's **MIT** licence.
-- **Artwork** in [`art/`](art/): [CC BY 4.0](art/LICENSE.md). Credit "Hyperino by aspenrt78".
+- **Brand assets** in [`Hyperino-brand-assets/`](Hyperino-brand-assets/): [CC BY 4.0](Hyperino-brand-assets/LICENSE.md). Credit "Hyperino by aspenrt78".
