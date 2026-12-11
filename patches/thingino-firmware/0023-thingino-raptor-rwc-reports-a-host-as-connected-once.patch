@@ -1,0 +1,65 @@
+From f712e2bd35be44c9b8ecaad57dbe7fa978b3b217 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 02:01:16 -0600
+Subject: [PATCH 23/23] thingino-raptor: rwc reports a host as connected once
+ it sends requests
+
+Raptor patch 0011. rwc missed the gadget's one-off CONNECT event when it
+started after the host had attached, so the Webcam / Hyperion page said
+"USB host: not connected" while streaming.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...wc-host-request-means-host-connected.patch | 40 +++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+ create mode 100644 package/thingino-raptor/0011-rwc-host-request-means-host-connected.patch
+
+diff --git a/package/thingino-raptor/0011-rwc-host-request-means-host-connected.patch b/package/thingino-raptor/0011-rwc-host-request-means-host-connected.patch
+new file mode 100644
+index 0000000..b28ece3
+--- /dev/null
++++ b/package/thingino-raptor/0011-rwc-host-request-means-host-connected.patch
+@@ -0,0 +1,40 @@
++From c91f4790119403a3adf6650fbd7d7708e963fe6c Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Fri, 11 Dec 2026 02:01:09 -0600
++Subject: [PATCH] rwc: a host request means a host is connected
++
++The UVC gadget queues UVC_EVENT_CONNECT once, when the host first
++selects the control interface. An rwc that subscribed after that (a
++restart while plugged in) never saw it, so status reported
++"connected": false while streaming at 30 fps, and the web UI showed
++"USB host: not connected". Treat any other UVC event (setup, data,
++stream on/off) from the host as proof that it is connected.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ rwc/rwc_main.c | 9 +++++++++
++ 1 file changed, 9 insertions(+)
++
++diff --git a/rwc/rwc_main.c b/rwc/rwc_main.c
++index ab6b853..1a43ed8 100644
++--- a/rwc/rwc_main.c
+++++ b/rwc/rwc_main.c
++@@ -606,6 +606,15 @@ static void process_events(rwc_state_t *st)
++ 	while (ioctl(st->uvc_fd, VIDIOC_DQEVENT, &ev) == 0) {
++ 		struct uvc_event *uvc_ev = (struct uvc_event *)&ev.u.data;
++ 
+++		/* The gadget sends CONNECT only once, when the host first selects
+++		 * the control interface; an rwc that opened the device after that
+++		 * never sees it. Any request from the host proves it is there. */
+++		if (!st->connected && ev.type != UVC_EVENT_CONNECT &&
+++		    ev.type != UVC_EVENT_DISCONNECT) {
+++			RSS_INFO("USB host present (no CONNECT event seen)");
+++			st->connected = true;
+++		}
+++
++ 		switch (ev.type) {
++ 		case UVC_EVENT_CONNECT:
++ 			RSS_INFO("USB connected (speed %d)", uvc_ev->speed);
++-- 
++2.54.0.windows.1
++
+-- 
+2.54.0.windows.1
+
