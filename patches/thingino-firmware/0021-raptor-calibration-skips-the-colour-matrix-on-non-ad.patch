@@ -1,0 +1,104 @@
+From a71f1611a38d463cb642aabb1e1aee34cd740d52 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 01:57:21 -0600
+Subject: [PATCH 21/21] raptor: calibration skips the colour matrix on
+ non-additive TVs; UI hints
+
+- hyperion-cal.js: fit a colour matrix only when the TV's light adds up
+  (red + green + blue within 15 % of white per channel). TVs that dim
+  large bright areas fail that (the development TV is off by 0.49), and
+  a matrix fitted to them only washes colours out; the camera's own
+  colours are kept instead. calibrate() also returns the additivity
+  error and whether a matrix was used (not shown in the wizard yet).
+- hyperion-wizard.js: on plain HTTP, say that casting needs the page over
+  HTTPS (the Presentation API needs a secure context) instead of
+  "needs Chrome".
+- hyperion.js: after Save, the status note reads "Saved" instead of
+  disappearing.
+
+Syntax-checked only; not yet built or run on the camera.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../thingino-raptor/files/www/a/hyperion-cal.js   | 15 +++++++++++++--
+ .../files/www/a/hyperion-wizard.js                |  3 +++
+ package/thingino-raptor/files/www/a/hyperion.js   |  8 +++++---
+ 3 files changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/package/thingino-raptor/files/www/a/hyperion-cal.js b/package/thingino-raptor/files/www/a/hyperion-cal.js
+index 785877e..dc43f8f 100644
+--- a/package/thingino-raptor/files/www/a/hyperion-cal.js
++++ b/package/thingino-raptor/files/www/a/hyperion-cal.js
+@@ -238,7 +238,18 @@
+     // the TV's gamma is not known, so pick the one the colours fit best.
+     // Greys come out exact at any gamma (the output is encoded with it too).
+     const measured = PATTERNS.filter((p) => nm[p.id]);
+-    const colours = measured.filter((p) => !(p.rgb[0] === p.rgb[1] && p.rgb[1] === p.rgb[2]));
++    let colours = measured.filter((p) => !(p.rgb[0] === p.rgb[1] && p.rgb[1] === p.rgb[2]));
++    // A matrix needs a TV whose light adds up: red + green + blue = white. A TV
++    // that dims large bright areas (white far more than one primary) fails
++    // that, and a matrix fitted to it only washes the colours out; then the
++    // camera's own colours are kept.
++    let additivity = null;
++    if (nm.red && nm.green && nm.blue && nm.white) {
++      const lin = (id, c) => toLin(monotoneLerp(codeOf[c].map((v, n) => [n, v]), nm[id][c]));
++      const ratios = [0, 1, 2].map((c) => (lin("red", c) + lin("green", c) + lin("blue", c)) / Math.max(lin("white", c), 1e-6));
++      additivity = Math.max(...ratios.map((r) => Math.abs(r - 1)));
++      if (additivity > 0.15) colours = [];
++    }
+     const tryGamma = (g) => {
+       const lut = codeOf.map((t) => t.map((v) => Math.pow(v / 255, g)));
+       const linOf = (rgb) => rgb.map((v, c) => {
+@@ -272,7 +283,7 @@
+       before: meanRGB(simulateHyperionRaw(meas[p.id]), w, h),
+       after: best.out(p),
+     }));
+-    return { cal, report };
++    return { cal, report, additivity, matrix: colours.length >= 3 };
+   }
+ 
+   /** What Hyperion decodes from the raw (uncalibrated) camera view. */
+diff --git a/package/thingino-raptor/files/www/a/hyperion-wizard.js b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+index b02a593..a192d3c 100644
+--- a/package/thingino-raptor/files/www/a/hyperion-wizard.js
++++ b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+@@ -384,6 +384,9 @@
+   }
+ 
+   if (window.PresentationRequest) $("hc-cast").classList.remove("d-none");
++  else if (!window.isSecureContext)
++    $("hc-cast-help").textContent =
++      `Casting needs this page over HTTPS: open https://${location.host}${location.pathname} in Chrome. The other two work anywhere.`;
+   else $("hc-cast-help").textContent = "Casting from this page needs Chrome; the other two work anywhere.";
+   $("hc-cast").addEventListener("click", cast);
+   $("hc-link").addEventListener("click", async () => {
+diff --git a/package/thingino-raptor/files/www/a/hyperion.js b/package/thingino-raptor/files/www/a/hyperion.js
+index 6738c28..70d387b 100644
+--- a/package/thingino-raptor/files/www/a/hyperion.js
++++ b/package/thingino-raptor/files/www/a/hyperion.js
+@@ -39,9 +39,11 @@
+     a.textContent = text;
+   }
+ 
+-  function setDirty(v) {
++  function setDirty(v, note) {
+     dirty = v;
+-    $("hy-dirty").classList.toggle("d-none", !v);
++    const s = $("hy-dirty");
++    s.textContent = v ? "Unsaved changes" : note || "";
++    s.className = `align-self-center small ${v ? "text-warning" : "text-success"}${v || note ? "" : " d-none"}`;
+   }
+ 
+   async function post(fields) {
+@@ -313,7 +315,7 @@
+   $("hy-save").addEventListener("click", async () => {
+     try {
+       await post({ a: "save" });
+-      setDirty(false);
++      setDirty(false, "Saved");
+       alertBox("success", "Saved to /etc/raptor.conf.");
+     } catch (e) {
+       alertBox("danger", `Save failed: ${e.message}`);
+-- 
+2.54.0.windows.1
+
