@@ -421,3 +421,9 @@ rate (20.0 ms gaps), and WLED shows 51-55 fps. Settings over HTTP JSON-RPC need 
 on the raw JSON port 19444 with the instance format `{"instances":[{"id":0,"settings":{...}}]}`
 works. Camera side was already minimal: rwc keeps 2 gadget buffers, and the GC2053 is capped at
 30 fps on T31.
+
+**Casting the pattern screen (2026-12-10).** Patterns cast to the Google TV (DashCast) stayed
+blank: `hyperion-pattern.js` awaited `requestFullscreen()`, which never settles on a cast
+receiver. Fixed by not waiting for it (patch 0020); with that change on the camera, a full
+calibration run over the cast screen worked. The browser wizard's own Cast button still reports
+"no cast device" on plain HTTP (the Presentation API needs a secure context); not yet resolved.

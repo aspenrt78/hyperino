@@ -1,0 +1,36 @@
+From 7ede9a2a7b776130929cd3a1990c240f153c082e Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 01:55:07 -0600
+Subject: [PATCH 20/20] raptor: pattern screen starts on cast receivers
+
+hyperion-pattern.js awaited requestFullscreen() before polling for
+patterns. On a Chromecast/Google TV cast receiver that promise never
+settles, so the cast pattern screen stayed blank and the wizard could
+not measure. Request full screen without waiting for it.
+
+Tested live on the camera: patterns cast with DashCast to a Google TV
+displayed and were measured through a full calibration run.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ package/thingino-raptor/files/www/a/hyperion-pattern.js | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/package/thingino-raptor/files/www/a/hyperion-pattern.js b/package/thingino-raptor/files/www/a/hyperion-pattern.js
+index da7ffe0..54dd9d6 100644
+--- a/package/thingino-raptor/files/www/a/hyperion-pattern.js
++++ b/package/thingino-raptor/files/www/a/hyperion-pattern.js
+@@ -93,7 +93,9 @@
+     if (started) return;
+     started = true;
+     try {
+-      await document.documentElement.requestFullscreen?.();
++      // Not awaited: on a cast receiver the promise never settles, and the
++      // pattern screen would never start.
++      document.documentElement.requestFullscreen?.()?.catch?.(() => {});
+     } catch (e) {
+       /* some TV browsers are full screen already */
+     }
+-- 
+2.54.0.windows.1
+

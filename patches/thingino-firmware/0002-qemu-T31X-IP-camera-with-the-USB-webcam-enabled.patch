@@ -1,7 +1,7 @@
 From 35d7b6e6e6c9757b82819bfee28318273f19d99a Mon Sep 17 00:00:00 2001
 From: Chris <noreply@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 13:49:14 -0600
-Subject: [PATCH 02/19] qemu: T31X IP camera with the USB webcam enabled
+Subject: [PATCH 02/20] qemu: T31X IP camera with the USB webcam enabled
 
 Same emulated hardware and checks as qemu_t31x_webcam, but an IP camera
 build with rwc added, so the webcam suite exercises the IP camera init
