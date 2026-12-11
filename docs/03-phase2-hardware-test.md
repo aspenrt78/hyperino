@@ -1,5 +1,8 @@
 # Phase 2 hardware gate — USB webcam on the Wyze Cam v3
 
+> **Lab notes.** Written for the development setup (Hyperion and the build machine in Proxmox
+> containers). The checks apply anywhere; the container steps do not.
+
 Run this once an experimental image is on the camera (see `02-flashing-and-recovery.md`). It checks
 the foundation every later phase depends on. Record results in §6; nothing beyond Phase 2 should be
 built on an assumption this gate disproves.

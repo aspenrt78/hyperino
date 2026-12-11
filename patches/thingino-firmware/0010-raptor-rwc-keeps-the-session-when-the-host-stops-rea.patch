@@ -1,7 +1,7 @@
 From dc4cc12113365cafdecd1e3e78a80a81d0cdb328 Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 13:39:37 -0600
-Subject: [PATCH 10/14] raptor: rwc keeps the session when the host stops
+Subject: [PATCH 10/19] raptor: rwc keeps the session when the host stops
  reading
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
@@ -148,3 +148,6 @@ index 0000000..b9e368f
 + 				RSS_INFO("source available, streaming resumed");
 + 			if (st.streaming && !st.src) {
 + 				/* The stall reattach found no ring yet: keep looking */
+-- 
+2.54.0.windows.1
+

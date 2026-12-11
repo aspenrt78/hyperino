@@ -1,5 +1,11 @@
 # Status — 2026-12-04
 
+> **Lab notes.** A running log of the development setup: Hyperion and the build machine run in
+> Proxmox containers (CT 159 and CT 160), and paths, scripts and container numbers refer to that
+> setup. Read it for what was tested and how; follow the [README](../README.md) and
+> [host helpers](../host/) for your own install. The host scripts named here (`wyzecam-*`) are
+> published as `host/hyperino-*`.
+
 Legend: **compiled** = cross-built for the T31 · **unit** = host unit tests · **sim** = Thingino's
 QEMU fork with an emulated USB host · **HW** = physical Wyze Cam v3 (nothing yet).
 
@@ -396,3 +402,22 @@ to the preview for a missing page). `rect-cal load` of the simulated-camera file
 BusyBox sh. Not yet run: the wizard on the real TV, and casting to the Google TV.
 Builds: plain `make` is clean + full build (~14 min); for package-only changes use
 `make rebuild-thingino-raptor` then `make fast` (to be verified against a full build's image).
+
+**Capture stall watchdog (2026-12-07).** At 03:35 Hyperion logged "Frame too small: 0 != 28800"
+and its V4L capture stopped: `/dev/video0` stayed open but nothing was read (camera dwc2 IRQs
+flat, V4L priority 240 inactive, WLED off). The camera never re-enumerated, so the udev kick did
+not run and the LEDs were dark until 21:32, when `wyzecam-hyperion-kick` by hand fixed it at once.
+The host now runs `wyzecam-watchdog.timer` (every 30 s) → `/usr/local/sbin/wyzecam-watchdog`:
+if the camera is attached and Hyperion's V4L component is enabled but the uvcvideo frame counter
+(`/sys/kernel/debug/usb/uvcvideo/*/stats`) has not moved for two checks, it runs the kick (at
+most once per 5 min) and logs `capture stalled` under tag `wyzecam`. The camera keeps sending
+frames with the TV off, so a dark screen is not a stall. Tested live and with a simulated stall.
+
+**Lower LED latency (2026-12-09).** Hyperion smoothing changed from decay 120 ms / 25 Hz to
+`linear`, `time_ms` 50, `updateFrequency` 50 (backup: CT 159 `/root/.hyperion/db/before-latency.db`).
+Hyperion 2.2.1's decay mode kept sending exactly 25 updates/s to WLED whatever
+`updateFrequency` said (measured with tcpdump: 40.0 ms gaps). Linear mode sends at the set
+rate (20.0 ms gaps), and WLED shows 51-55 fps. Settings over HTTP JSON-RPC need a token; a login
+on the raw JSON port 19444 with the instance format `{"instances":[{"id":0,"settings":{...}}]}`
+works. Camera side was already minimal: rwc keeps 2 gadget buffers, and the GC2053 is capped at
+30 fps on T31.

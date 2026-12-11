@@ -1,0 +1,64 @@
+#!/bin/sh
+# Run by hyperino-watchdog.timer every 30 s.
+#
+# 1. Hyperion sometimes stops reading the camera without the camera going away: /dev/video0
+#    stays open but no frames move (seen after "Frame too small: 0 != 28800"). udev never fires,
+#    so hyperino-hotplug cannot help. If the camera is attached and Hyperion's V4L capture is on,
+#    but the uvcvideo frame counter has not moved for two checks, run hyperino-kick. The camera
+#    sends frames while the TV is off too, so a dark screen does not look like a stall.
+# 2. Hyperion 2.2.1 disables its LED output for good when the LED device is slow to answer once
+#    ("Device disabled, device '...' signals error"). While frames arrive, switch it back on if
+#    Hyperion's log shows that the last switch-off came from such an error. A switch-off by hand
+#    in the web UI is left alone.
+#
+# Needs debugfs (/sys/kernel/debug, mounted on most distributions) for the frame counter.
+[ -r /etc/default/hyperino ] && . /etc/default/hyperino
+URL=${HYPERION_URL:-http://127.0.0.1:8090/json-rpc}
+STATE=/run/hyperino-watchdog
+LEDSTATE=/run/hyperino-watchdog-led
+
+has() { echo "$info" | tr -d "[:space:]" | grep -qE "\"enabled\":$2,\"name\":\"$1\"|\"name\":\"$1\",\"enabled\":$2"; }
+
+led_check() {
+	has LEDDEVICE false || return 0
+	has ALL true || return 0
+	[ -n "$HYPERION_LOG" ] || return 0
+	tried=0
+	[ -f $LEDSTATE ] && read -r tried < $LEDSTATE
+	[ $(( $(date +%s) - ${tried:-0} )) -ge 60 ] || return 0
+	last2=$($HYPERION_LOG 2>/dev/null | grep -E "signals error|LED device: (enabled|disabled)" | tail -n 2)
+	echo "$last2" | tail -n 1 | grep -q "LED device: disabled" || return 0
+	echo "$last2" | head -n 1 | grep -q "signals error" || return 0
+	if [ -n "$WLED_URL" ]; then curl -s -m 3 -o /dev/null "$WLED_URL/json/info" || return 0; fi
+	date +%s > $LEDSTATE
+	logger -t hyperino "Hyperion LED output was disabled by a device error; switching it back on"
+	curl -s -m 5 -X POST -H "Content-Type: application/json" \
+		-d '{"command":"componentstate","componentstate":{"component":"LEDDEVICE","state":true},"tan":5}' \
+		"$URL" >/dev/null
+}
+
+[ -e /dev/hyperino ] || { rm -f $STATE; exit 0; }
+info=$(curl -s -m 5 -X POST -H "Content-Type: application/json" \
+	-d '{"command":"serverinfo","tan":1}' "$URL") || exit 0
+# V4L switched off on purpose in Hyperion: nothing to watch.
+has V4L true || { rm -f $STATE; exit 0; }
+stats=$(ls /sys/kernel/debug/usb/uvcvideo/*/stats 2>/dev/null | head -1)
+frames=$( [ -n "$stats" ] && awk '/^frames:/{print $2}' "$stats")
+now="${stats}:${frames:-none}"
+read -r last strikes kicked 2>/dev/null < $STATE
+t=$(date +%s)
+if [ "$now" != "$last" ] || [ -z "$frames" -a -z "$last" ]; then
+	echo "$now 0 ${kicked:-0}" > $STATE
+	# Frames are arriving: the LED output should be on unless someone switched it off.
+	[ -n "$frames" ] && [ "$now" != "$last" ] && led_check
+	exit 0
+fi
+strikes=$(( ${strikes:-0} + 1 ))
+# Second check with no new frames (30-60 s) is a stall. At most one kick per minute.
+if [ $strikes -ge 2 ] && [ $(( t - ${kicked:-0} )) -ge 60 ]; then
+	logger -t hyperino "capture stalled (frames stuck at ${frames:-none}); kicking Hyperion"
+	/usr/local/sbin/hyperino-kick
+	echo "$now 0 $t" > $STATE
+else
+	echo "$now $strikes ${kicked:-0}" > $STATE
+fi

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Run by udev when the Hyperino camera enumerates. Hyperion does not reopen a V4L2 device that
+# went away and came back, so schedule hyperino-kick a few seconds later.
+#
+# With PERSISTENT_NODE set (container hosts), also keep a device node at a fixed path for
+# containers to bind-mount. It names the device by number, so camera reboots and replugs need
+# nothing; if the kernel gave the camera a different number, the node is rewritten and the
+# containers need a restart. (Binding /dev/hyperino itself goes stale on re-enumeration.)
+[ -r /etc/default/hyperino ] && . /etc/default/hyperino
+
+node=$(readlink -f /dev/hyperino 2>/dev/null)
+[ -c "$node" ] || exit 0
+systemd-run --no-block --quiet --on-active=4 /usr/local/sbin/hyperino-kick 2>/dev/null
+
+[ -n "$PERSISTENT_NODE" ] || exit 0
+want="$(stat -c %t:%T "$node")"
+have="$(stat -c %t:%T "$PERSISTENT_NODE" 2>/dev/null)"
+[ "$want" = "$have" ] && exit 0
+maj=$(( 0x${want%:*} )); min=$(( 0x${want#*:} ))
+install -d -m 0755 "$(dirname "$PERSISTENT_NODE")"
+rm -f "$PERSISTENT_NODE"
+mknod -m 0666 "$PERSISTENT_NODE" c "$maj" "$min"
+[ -n "$PERSISTENT_NODE_OWNER" ] && chown "$PERSISTENT_NODE_OWNER" "$PERSISTENT_NODE"
+logger -t hyperino "camera is now $maj:$min; restart the containers that use $PERSISTENT_NODE"

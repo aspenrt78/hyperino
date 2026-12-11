@@ -1,0 +1,52 @@
+From ea7b7e101966a3cffa21a3c175109fb99dccca3d Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 20:42:50 -0600
+Subject: [PATCH 16/19] raptor: calibration wizard keeps the exposure in use
+
+A TV dims full-screen white (white read about 135 at the user's
+exposure), so the wizard raised the exposure to the maximum and measured
+everything there, black level 70 included. Back at the normal exposure
+that calibration subtracted 70 from a much darker picture and blacked it
+out. A calibration only holds at the exposure it was measured at, and
+the gain grid makes up for a dim white, so the wizard now lowers the
+exposure only when white clips and raises it (up to 2x) only when white
+is very dark.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ package/thingino-raptor/files/www/a/hyperion-wizard.js | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/package/thingino-raptor/files/www/a/hyperion-wizard.js b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+index f7db7bd..4b9b68f 100644
+--- a/package/thingino-raptor/files/www/a/hyperion-wizard.js
++++ b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+@@ -176,8 +176,10 @@
+     $("hc-now").textContent = "Exposure";
+     await show(white);
+     let it = initial.aeIt;
+-    // within 1/4..3x of the current setting: beyond that the room or the TV is the problem
+-    const lo = Math.max(4, Math.round(initial.aeIt / 4)), hi = Math.min(1124, initial.aeIt * 3);
++    // The calibration holds only at the exposure it was measured at, so keep the
++    // one in use: lower it only if white clips, raise it only if white is very dark
++    // (a TV dims full-screen white; the gain grid makes up for a dim white).
++    const lo = Math.max(4, Math.round(initial.aeIt / 4)), hi = Math.min(1124, initial.aeIt * 2);
+     for (let i = 0; i < 8; i++) {
+       const img = await settleAndMeasure(null);
+       const peaks = [];
+@@ -187,10 +189,10 @@
+       $("hc-hint").textContent = `White peaks at ${Math.round(p99)} with exposure ${it}.`;
+       let next = it;
+       if (p99 > 245) next = Math.round(it * 0.7);
+-      else if (p99 < 200) next = Math.round(it * Math.min(1.6, Math.pow(225 / Math.max(p99, 20), 2)));
++      else if (p99 < 90) next = Math.round(it * 1.4);
+       next = Math.min(hi, Math.max(lo, next));
+       if (next === it) {
+-        if (p99 < 150)
++        if (p99 < 60)
+           throw new Error(`White only reaches ${Math.round(p99)} even at exposure ${it}. Is the TV's picture very dim (eco mode, screensaver)?`);
+         break;
+       }
+-- 
+2.54.0.windows.1
+
