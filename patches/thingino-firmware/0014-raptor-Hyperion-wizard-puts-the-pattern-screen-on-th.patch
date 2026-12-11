@@ -1,7 +1,7 @@
 From e5ca79f87dd43305df674cf65a561dd8a911b91c Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 20:11:00 -0600
-Subject: [PATCH 14/20] raptor: Hyperion wizard puts the pattern screen on the
+Subject: [PATCH 14/21] raptor: Hyperion wizard puts the pattern screen on the
  TV itself
 
 "Show patterns on the TV" casts the pattern screen with Chrome's

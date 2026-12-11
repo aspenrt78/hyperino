@@ -1,7 +1,7 @@
 From 2eef59def00641c99343e90309b5e12e6845f1b9 Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 04:00:02 -0600
-Subject: [PATCH 08/20] raptor: fixed exposure and white balance for TV capture
+Subject: [PATCH 08/21] raptor: fixed exposure and white balance for TV capture
 
 raptor-hal 0001 adds manual AE on T31 (integration time, gains, freeze
 via Get/SetAeAttr). Raptor 0006 adds rvd get-ae-manual / set-ae-manual
