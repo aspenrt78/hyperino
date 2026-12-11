@@ -1,7 +1,7 @@
 From 25442904f1dd4f745e041a7d2d2dbdc0ca706ed9 Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 02:13:35 -0600
-Subject: [PATCH 07/19] raptor: drop the USB webcam before reboot; force dwc2
+Subject: [PATCH 07/20] raptor: drop the USB webcam before reboot; force dwc2
  soft connect
 
 K10raptor-webcam runs on reboot (rcK) and sysupgrade (stop_services):
