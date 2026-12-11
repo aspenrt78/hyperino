@@ -427,3 +427,12 @@ blank: `hyperion-pattern.js` awaited `requestFullscreen()`, which never settles 
 receiver. Fixed by not waiting for it (patch 0020); with that change on the camera, a full
 calibration run over the cast screen worked. The browser wizard's own Cast button still reports
 "no cast device" on plain HTTP (the Presentation API needs a secure context); not yet resolved.
+
+**EOF on bulk payloads; USB host status (2026-12-11).** The host's uvcvideo stats counted 60
+frames/s while the camera sent 30. Cause: the gadget set `UVC_STREAM_EOF` only when the rest of
+a frame fitted in one 512-byte request, but a bulk payload spans requests up to 16 KiB, so frames
+never carried EOF and the host completed each one only when the next frame's FID toggled: one
+frame (33 ms) late, and counted twice. Kernel patch 0102 decides EOF against the payload size.
+Separately, the Webcam / Hyperion page said "USB host: not connected" while streaming: rwc missed
+the gadget's one-off CONNECT event after a restart; it now treats any host request as connected
+(Raptor patch 0011). Both compiled into a clean build (image sha256 e5200bf0…); not yet flashed.

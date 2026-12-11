@@ -1,7 +1,7 @@
 From 62d16673e09c27a2e0b62d652f14d20a4d3c1558 Mon Sep 17 00:00:00 2001
 From: Chris <noreply@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 13:47:53 -0600
-Subject: [PATCH 01/21] wyze_cam3: experimental USB webcam (UVC) configs
+Subject: [PATCH 01/23] wyze_cam3: experimental USB webcam (UVC) configs
 
 Experimental Wyze Cam v3 configs (GROUP=exp) for the SDIO Wi-Fi boards
 that keep Wi-Fi while the micro-USB port runs as a UVC device:

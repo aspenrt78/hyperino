@@ -1,7 +1,7 @@
 From f5020798e15c5b688fb6d86d6c8e2ea88c4d39aa Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 19:45:05 -0600
-Subject: [PATCH 13/21] raptor: Hyperion colour calibration wizard
+Subject: [PATCH 13/23] raptor: Hyperion colour calibration wizard
 
 Streamer > Webcam / Hyperion > Calibrate colours: shows full-screen
 patterns on the TV (black, white, 7 greys, 6 primaries/secondaries, dark

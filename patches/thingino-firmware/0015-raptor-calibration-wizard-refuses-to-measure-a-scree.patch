@@ -1,7 +1,7 @@
 From 72f73babdc50066d89b52e6fc911f56d1094400d Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 20:39:57 -0600
-Subject: [PATCH 15/21] raptor: calibration wizard refuses to measure a screen
+Subject: [PATCH 15/23] raptor: calibration wizard refuses to measure a screen
  it cannot see
 
 A pattern screen acknowledges from a TV that is off (the cast receiver

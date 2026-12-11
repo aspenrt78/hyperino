@@ -1,0 +1,58 @@
+From c981a682da03db0612fd44ef9dc3d0b8aba106e0 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 02:01:16 -0600
+Subject: [PATCH 22/23] t31 kernel 0102: EOF on a frame's last bulk UVC payload
+
+The gadget set UVC_STREAM_EOF only when the rest of the frame fitted in
+one 512-byte request, but a bulk payload spans requests up to 16 KiB.
+Frames therefore lacked EOF, and the host completed each one only when
+the next frame started: one frame (33 ms) of extra latency, and
+uvcvideo counted 60 frames/s for a 30 fps stream.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...-uvc-gadget-eof-on-last-bulk-payload.patch | 32 +++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+ create mode 100644 package/all-patches/linux/3.10.14/t31/0102-uvc-gadget-eof-on-last-bulk-payload.patch
+
+diff --git a/package/all-patches/linux/3.10.14/t31/0102-uvc-gadget-eof-on-last-bulk-payload.patch b/package/all-patches/linux/3.10.14/t31/0102-uvc-gadget-eof-on-last-bulk-payload.patch
+new file mode 100644
+index 0000000..cb1f593
+--- /dev/null
++++ b/package/all-patches/linux/3.10.14/t31/0102-uvc-gadget-eof-on-last-bulk-payload.patch
+@@ -0,0 +1,32 @@
++uvc gadget: set EOF on a frame's last bulk payload
++
++uvc_video_encode_header() set UVC_STREAM_EOF only when the rest of the
++frame fitted in the current request (req_size: one 512-byte packet on a
++high-speed bulk endpoint). A bulk payload spans requests up to
++max_payload_size (16 KiB), so a frame's last payload had EOF only when it
++was under 510 bytes. Without EOF the host completes a frame only when the
++next frame's FID toggles: every frame reached the application one frame
++late (33 ms at 30 fps), and uvcvideo's stats counted each frame twice
++(60 "frames"/s for a 30 fps stream). Decide EOF against max_payload_size
++for bulk; isochronous payloads are still one request each.
++
++--- a/drivers/usb/gadget/uvc_video.c
+++++ b/drivers/usb/gadget/uvc_video.c
++@@ -64,9 +64,15 @@
++ 	int len = video->req_size;
++ 	int ret;
++ 
++-	/* Add a header at the beginning of the payload. */
+++	/* Add a header at the beginning of the payload. A bulk payload spans
+++	 * requests up to max_payload_size, so EOF is decided against that,
+++	 * not against this one request: otherwise a frame's last payload
+++	 * lacks EOF whenever it is longer than one request, and the host only
+++	 * completes the frame when the next one's FID toggles (one frame
+++	 * late, and counted twice in uvcvideo's stats). */
++ 	if (video->payload_size == 0) {
++-		ret = uvc_video_encode_header(video, buf, mem, len);
+++		ret = uvc_video_encode_header(video, buf, mem,
+++				video->max_payload_size ? video->max_payload_size : len);
++ 		video->payload_size += ret;
++ 		mem += ret;
++ 		len -= ret;
+-- 
+2.54.0.windows.1
+
