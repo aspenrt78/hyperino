@@ -3,3 +3,4 @@ upstream/
 *.tmp
 images/
 backups/
+.vscode/

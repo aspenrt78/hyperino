@@ -1,0 +1,79 @@
+From 3ee00c98670fe9fd16e468b35827262d56e0d10b Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 21:03:57 -0600
+Subject: [PATCH 19/19] raptor: calibration keeps black black when the camera
+ crushes darks
+
+At a low ISP brightness black, grey 32 and grey 64 all read 0. The tone
+fit merged such levels to the brightest of them, so camera black meant
+grey 64 on two channels and 0 on the third: black came out purple. It
+now keeps the darkest, and the wizard calibrates at neutral brightness
+(128, kept on save, restored on cancel or discard) so the darks stay
+apart. Simulated camera with darks crushed by 45: black 64 -> 0, mean
+error 33.5 -> 9.4; the normal simulation is unchanged (0.4).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../thingino-raptor/files/www/a/hyperion-cal.js    |  7 ++++---
+ .../thingino-raptor/files/www/a/hyperion-wizard.js | 14 +++++++++++++-
+ 2 files changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/package/thingino-raptor/files/www/a/hyperion-cal.js b/package/thingino-raptor/files/www/a/hyperion-cal.js
+index e090e18..785877e 100644
+--- a/package/thingino-raptor/files/www/a/hyperion-cal.js
++++ b/package/thingino-raptor/files/www/a/hyperion-cal.js
+@@ -220,11 +220,12 @@
+     Object.keys(meas).forEach((id) => (nm[id] = meanRGB(normalise(meas[id], cal, w, h), w, h)));
+     const codeOf = [0, 1, 2].map((c) => {
+       const pts = greys.map((p) => [nm[p.id][c], p.rgb[c]]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+-      // non-decreasing in both: a level that reads below a darker one is merged
++      // Non-decreasing in both. Levels the camera cannot tell apart (crushed
++      // darks all reading 0) keep the darkest of them, so black stays black.
+       const mono = [];
+       pts.forEach(([x, y]) => {
+-        if (mono.length && x <= mono[mono.length - 1][0]) mono[mono.length - 1][1] = Math.max(mono[mono.length - 1][1], y);
+-        else mono.push([x, Math.max(y, mono.length ? mono[mono.length - 1][1] : 0)]);
++        if (mono.length && x <= mono[mono.length - 1][0] + 0.5) return;
++        mono.push([x, Math.max(y, mono.length ? mono[mono.length - 1][1] : 0)]);
+       });
+       if (mono.length < 3) throw new Error("the grey steps are not distinguishable: check the room light and exposure");
+       const t = [];
+diff --git a/package/thingino-raptor/files/www/a/hyperion-wizard.js b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+index 94ac62e..b02a593 100644
+--- a/package/thingino-raptor/files/www/a/hyperion-wizard.js
++++ b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+@@ -213,11 +213,22 @@
+     if (!st.rect) throw new Error("The straightened view ([rect]) is not running; set it up on the Webcam / Hyperion page first.");
+     W = st.rect.width;
+     H = st.rect.height;
+-    initial = { calEnabled: !!(st.cal && st.cal.enabled), aeIt: st.image.ae_it, calSaved: st.cal_saved };
++    initial = {
++      calEnabled: !!(st.cal && st.cal.enabled),
++      aeIt: st.image.ae_it,
++      brightness: st.image.brightness,
++      calSaved: st.cal_saved,
++    };
+     if (!initial.aeIt) throw new Error("Fixed exposure (ae_it) is not set; the calibration needs it.");
+     step("measure");
+     patternRows(pstate);
+     await post({ a: "cal", action: "off" });
++    // neutral brightness: a low one crushes the dark greys to 0, and they can no
++    // longer be told apart; the calibration takes over the black level
++    if (initial.brightness !== undefined && initial.brightness !== 128) {
++      await post({ a: "image", key: "brightness", value: 128 });
++      await sleep(500);
++    }
+ 
+     const total = C.PATTERNS.length + VERIFY.length + 1;
+     let done = 0;
+@@ -297,6 +308,7 @@
+       await post({ a: "cal-revert" });
+       await post({ a: "cal", action: initial.calEnabled ? "on" : "off" });
+       if (initial.aeIt) await post({ a: "image", key: "ae_it", value: initial.aeIt });
++      if (initial.brightness !== undefined) await post({ a: "image", key: "brightness", value: initial.brightness });
+       if (mode === "sync") await post({ a: "pattern", id: "black", seq: (seq = (seq + 1) % 99999) });
+     } catch (e) {
+       alertBox("danger", `Could not put the previous settings back: ${e.message}`);
+-- 
+2.54.0.windows.1
+

@@ -1,7 +1,7 @@
 From e5ca79f87dd43305df674cf65a561dd8a911b91c Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 20:11:00 -0600
-Subject: [PATCH 14/14] raptor: Hyperion wizard puts the pattern screen on the
+Subject: [PATCH 14/19] raptor: Hyperion wizard puts the pattern screen on the
  TV itself
 
 "Show patterns on the TV" casts the pattern screen with Chrome's
@@ -407,3 +407,6 @@ index 502a748..d4c0434 100644
  	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/S33raptor-privacy \
  		$(TARGET_DIR)/etc/init.d/S33raptor-privacy
  	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/streamer-image.html \
+-- 
+2.54.0.windows.1
+

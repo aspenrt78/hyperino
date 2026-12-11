@@ -1,0 +1,6 @@
+[Unit]
+Description=Make Hyperion reopen the Hyperino camera if its capture stalls
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hyperino-watchdog

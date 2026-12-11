@@ -67,14 +67,30 @@ There is no prebuilt image yet. In short:
    firmware first. See [docs/02-flashing-and-recovery.md](docs/02-flashing-and-recovery.md).
 2. **Identify your board revision** (main chip and Wi-Fi chip) as described there, and pick the matching
    `*_uvc` camera profile.
-3. **Build Thingino with the patch series** in [`patches/thingino-firmware/`](patches/thingino-firmware/)
-   applied, using that profile (`GROUP=exp`).
+3. **Build Thingino with the patch series** on Linux. The patches apply to Thingino commit
+   [`00414a19`](https://github.com/themactep/thingino-firmware/commit/00414a19dde332fe240fb8fea70ed63dcb7d6a3f);
+   newer Thingino may need them rebased.
+
+   ```sh
+   git clone --recurse-submodules https://github.com/themactep/thingino-firmware.git
+   cd thingino-firmware
+   git checkout 00414a19dde332fe240fb8fea70ed63dcb7d6a3f && git submodule update --init --recursive
+   git am /path/to/hyperino/patches/thingino-firmware/*.patch
+   make GROUP=exp CAMERA=wyze_cam3_t31x_gc2053_rtl8189ftv_uvc   # your profile from step 2
+   ```
+
+   The first build also builds a toolchain, so it takes a while. The image is
+   `output/<branch>/<profile>-…/images/thingino-<profile>.bin` inside the Thingino tree; check its date
+   before flashing.
 4. **Flash it** with `sysupgrade -B` (keeps your settings). Have the recovery steps in the flashing guide
    at hand.
 5. **Plug the camera into the Hyperion machine** with the data cable, mount it with a clear view of the
    TV, and open **Streamer › Webcam / Hyperion** in the camera's web UI to set the corners.
 6. **In Hyperion**, choose the camera as the V4L2 video input with **YUYV 160×90**, cropping 0, then lay
    your LEDs along the image edges.
+7. **Recommended: install the [host helpers](host/).** Hyperion 2.2.1 does not reopen a camera that
+   was unplugged or rebooted, and can stall its capture; these udev and systemd scripts recover from
+   both on their own.
 
 ## Tips
 
@@ -105,6 +121,7 @@ Detailed lab notes, every result labelled *compiled*, *simulated*, *unit-tested*
 |---|---|
 | [`docs/`](docs/) | Audit and plan, flashing and recovery, hardware tests, status |
 | [`patches/thingino-firmware/`](patches/thingino-firmware/) | The patch series against Thingino (it carries the Raptor patches) |
+| [`host/`](host/) | Optional udev and systemd helpers for the Hyperion machine |
 | [`Hyperino-brand-assets/`](Hyperino-brand-assets/) | Logos, icon and favicons |
 
 The code is meant to go upstream into [Thingino](https://github.com/themactep/thingino-firmware) and

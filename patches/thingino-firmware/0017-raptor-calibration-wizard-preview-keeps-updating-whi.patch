@@ -1,0 +1,27 @@
+From 14136724cf86469e117f87014b8db200265155fc Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 20:44:47 -0600
+Subject: [PATCH 17/19] raptor: calibration wizard preview keeps updating while
+ measuring
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ package/thingino-raptor/files/www/a/hyperion-wizard.js | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/package/thingino-raptor/files/www/a/hyperion-wizard.js b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+index 4b9b68f..94ac62e 100644
+--- a/package/thingino-raptor/files/www/a/hyperion-wizard.js
++++ b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+@@ -72,7 +72,7 @@
+   /* ── live view: what Hyperion decodes (limited range) ── */
+ 
+   async function live() {
+-    if (liveOn && !busy && !document.hidden) {
++    if (liveOn && !document.hidden) {
+       try {
+         const [f] = await frames(1);
+         const rgb = C.decodeYUYV(f, W, H, true);
+-- 
+2.54.0.windows.1
+

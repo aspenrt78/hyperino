@@ -1,0 +1,4 @@
+# Hyperino camera (Thingino + Raptor USB webcam): a stable name for its capture node, and
+# a hook that makes Hyperion reopen it whenever the camera enumerates.
+# Install as /etc/udev/rules.d/99-hyperino.rules, then: udevadm control --reload
+SUBSYSTEM=="video4linux", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0102", ATTRS{product}=="Raptor Webcam", ATTR{index}=="0", SYMLINK+="hyperino", MODE="0666", RUN+="/usr/local/sbin/hyperino-hotplug"

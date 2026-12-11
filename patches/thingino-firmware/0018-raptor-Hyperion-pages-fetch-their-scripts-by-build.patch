@@ -1,0 +1,79 @@
+From 1249879340da6b5d9b2ea29937b6f0943f3620e8 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 20:57:46 -0600
+Subject: [PATCH 18/19] raptor: Hyperion pages fetch their scripts by build
+
+uhttpd sends max-age=600, so a browser kept running the old calibration
+wizard script after an update (a plain reload does not refetch scripts)
+and saved two more calibrations made at the maximum exposure. The pages
+now load their scripts with ?v=<build time>, set at install.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ package/thingino-raptor/files/www/hyperion-pattern.html      | 4 ++--
+ package/thingino-raptor/files/www/streamer-hyperion-cal.html | 4 ++--
+ package/thingino-raptor/files/www/streamer-hyperion.html     | 4 ++--
+ package/thingino-raptor/thingino-raptor.mk                   | 5 +++++
+ 4 files changed, 11 insertions(+), 6 deletions(-)
+
+diff --git a/package/thingino-raptor/files/www/hyperion-pattern.html b/package/thingino-raptor/files/www/hyperion-pattern.html
+index 2a7f7bc..44dde92 100644
+--- a/package/thingino-raptor/files/www/hyperion-pattern.html
++++ b/package/thingino-raptor/files/www/hyperion-pattern.html
+@@ -20,7 +20,7 @@
+ <div id="field"></div>
+ <div id="msg" role="status"></div>
+ <div id="label" aria-live="polite"></div>
+-<script src="/a/hyperion-cal.js"></script>
+-<script src="/a/hyperion-pattern.js"></script>
++<script src="/a/hyperion-cal.js?v=@BUILD@"></script>
++<script src="/a/hyperion-pattern.js?v=@BUILD@"></script>
+ </body>
+ </html>
+diff --git a/package/thingino-raptor/files/www/streamer-hyperion-cal.html b/package/thingino-raptor/files/www/streamer-hyperion-cal.html
+index 3229c0c..a4318c8 100644
+--- a/package/thingino-raptor/files/www/streamer-hyperion-cal.html
++++ b/package/thingino-raptor/files/www/streamer-hyperion-cal.html
+@@ -134,7 +134,7 @@
+ <script src="/a/control-bar.js"></script>
+ <script src="/a/navigation.js"></script>
+ <script src="/a/footer.js"></script>
+-<script src="/a/hyperion-cal.js"></script>
+-<script src="/a/hyperion-wizard.js"></script>
++<script src="/a/hyperion-cal.js?v=@BUILD@"></script>
++<script src="/a/hyperion-wizard.js?v=@BUILD@"></script>
+ </body>
+ </html>
+diff --git a/package/thingino-raptor/files/www/streamer-hyperion.html b/package/thingino-raptor/files/www/streamer-hyperion.html
+index 8ff71a3..c72c435 100644
+--- a/package/thingino-raptor/files/www/streamer-hyperion.html
++++ b/package/thingino-raptor/files/www/streamer-hyperion.html
+@@ -85,7 +85,7 @@
+ <script src="/a/control-bar.js"></script>
+ <script src="/a/navigation.js"></script>
+ <script src="/a/footer.js"></script>
+-<script src="/a/hyperion-geom.js"></script>
+-<script src="/a/hyperion.js"></script>
++<script src="/a/hyperion-geom.js?v=@BUILD@"></script>
++<script src="/a/hyperion.js?v=@BUILD@"></script>
+ </body>
+ </html>
+diff --git a/package/thingino-raptor/thingino-raptor.mk b/package/thingino-raptor/thingino-raptor.mk
+index d4c0434..1a01bed 100644
+--- a/package/thingino-raptor/thingino-raptor.mk
++++ b/package/thingino-raptor/thingino-raptor.mk
+@@ -236,6 +236,11 @@ define THINGINO_RAPTOR_INSTALL_TARGET_CMDS
+ 		$(TARGET_DIR)/var/www/a/hyperion-wizard.js
+ 	$(INSTALL) -D -m 0644 $(THINGINO_RAPTOR_PKGDIR)/files/www/a/hyperion-pattern.js \
+ 		$(TARGET_DIR)/var/www/a/hyperion-pattern.js
++	# script URLs change with every build: uhttpd lets browsers cache scripts for 10 min
++	sed -i 's/@BUILD@/$(shell date +%s)/g' \
++		$(TARGET_DIR)/var/www/streamer-hyperion.html \
++		$(TARGET_DIR)/var/www/streamer-hyperion-cal.html \
++		$(TARGET_DIR)/var/www/hyperion-pattern.html
+ 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/json-hyperion.cgi \
+ 		$(TARGET_DIR)/var/www/x/json-hyperion.cgi
+ 	$(INSTALL) -D -m 0755 $(THINGINO_RAPTOR_PKGDIR)/files/www/x/json-hyperion-pattern.cgi \
+-- 
+2.54.0.windows.1
+

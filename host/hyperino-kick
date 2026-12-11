@@ -1,0 +1,27 @@
+#!/bin/sh
+# Make Hyperion reopen the camera: turn its V4L capture off and on, then make sure its LED
+# output is on (Hyperion switches it off when its last source goes, and does not always switch
+# it back). If frames still do not arrive, restart Hyperion: after the camera was missing when
+# Hyperion looked, Hyperion 2.2.1 latches its V4L device to "none" and only a restart clears it.
+# Started by hyperino-hotplug and hyperino-watchdog; safe to run by hand.
+[ -r /etc/default/hyperino ] && . /etc/default/hyperino
+URL=${HYPERION_URL:-http://127.0.0.1:8090/json-rpc}
+rpc() { curl -s -m 5 -X POST -H "Content-Type: application/json" -d "$1" "$URL" >/dev/null; }
+comp() { rpc "{\"command\":\"componentstate\",\"componentstate\":{\"component\":\"$1\",\"state\":$2},\"tan\":2}"; }
+
+for i in 1 2 3 4 5 6; do rpc '{"command":"serverinfo","tan":1}' && break; sleep 5; done
+comp V4L false
+sleep 2
+comp V4L true && logger -t hyperino "asked Hyperion to reopen the camera"
+sleep 3
+comp LEDDEVICE true && logger -t hyperino "asked Hyperion to switch its LED output on"
+
+# Hyperion's log reaches the journal late, so check the uvcvideo frame counter instead.
+count() { awk '/^frames:/{print $2}' /sys/kernel/debug/usb/uvcvideo/*/stats 2>/dev/null | head -1; }
+a=$(count); sleep 5; b=$(count)
+if [ -e /dev/hyperino ] && [ "$a" = "$b" ] && [ -n "$HYPERION_RESTART" ]; then
+	logger -t hyperino "no frames after reopening the camera; restarting Hyperion"
+	$HYPERION_RESTART
+	sleep 3
+	comp LEDDEVICE true
+fi

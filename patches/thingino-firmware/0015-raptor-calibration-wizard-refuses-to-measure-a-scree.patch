@@ -1,0 +1,92 @@
+From 72f73babdc50066d89b52e6fc911f56d1094400d Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 20:39:57 -0600
+Subject: [PATCH 15/19] raptor: calibration wizard refuses to measure a screen
+ it cannot see
+
+A pattern screen acknowledges from a TV that is off (the cast receiver
+still runs), and the wizard measured a dark screen: exposure went to the
+maximum and the fit blacked out the picture. Now it shows black then
+white first and stops unless white reads clearly brighter, keeps the
+exposure search within 1/4..3x of the current setting and stops if white
+is still dim there, and the result says so when the calibration is no
+better than before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../files/www/a/hyperion-wizard.js            | 33 +++++++++++++++++--
+ 1 file changed, 30 insertions(+), 3 deletions(-)
+
+diff --git a/package/thingino-raptor/files/www/a/hyperion-wizard.js b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+index 627850d..f7db7bd 100644
+--- a/package/thingino-raptor/files/www/a/hyperion-wizard.js
++++ b/package/thingino-raptor/files/www/a/hyperion-wizard.js
+@@ -154,11 +154,30 @@
+ 
+   /* ── exposure: white must not clip ── */
+ 
++  const luma = (m) => 0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2];
++
++  /** The TV must visibly change between black and white before anything
++   * is measured: a pattern screen can acknowledge from a TV that is off. */
++  async function seesPatterns() {
++    $("hc-now").textContent = "Checking the camera sees the TV";
++    await show(C.PATTERNS.find((p) => p.id === "black"));
++    const b = C.meanRGB(await settleAndMeasure(null), W, H);
++    await show(C.PATTERNS.find((p) => p.id === "white"));
++    const w = C.meanRGB(await settleAndMeasure(b), W, H);
++    if (luma(w) - luma(b) < 30)
++      throw new Error(
++        `The camera does not see the patterns: white reads ${Math.round(luma(w))}, black ${Math.round(luma(b))}. ` +
++          "Is the TV on, showing the pattern screen full screen (no screensaver or casting splash), inside the corners?",
++      );
++  }
++
+   async function exposure() {
+     const white = C.PATTERNS.find((p) => p.id === "white");
+     $("hc-now").textContent = "Exposure";
+     await show(white);
+     let it = initial.aeIt;
++    // within 1/4..3x of the current setting: beyond that the room or the TV is the problem
++    const lo = Math.max(4, Math.round(initial.aeIt / 4)), hi = Math.min(1124, initial.aeIt * 3);
+     for (let i = 0; i < 8; i++) {
+       const img = await settleAndMeasure(null);
+       const peaks = [];
+@@ -169,8 +188,12 @@
+       let next = it;
+       if (p99 > 245) next = Math.round(it * 0.7);
+       else if (p99 < 200) next = Math.round(it * Math.min(1.6, Math.pow(225 / Math.max(p99, 20), 2)));
+-      next = Math.min(1124, Math.max(4, next));
+-      if (next === it) break;
++      next = Math.min(hi, Math.max(lo, next));
++      if (next === it) {
++        if (p99 < 150)
++          throw new Error(`White only reaches ${Math.round(p99)} even at exposure ${it}. Is the TV's picture very dim (eco mode, screensaver)?`);
++        break;
++      }
+       it = next;
+       await post({ a: "image", key: "ae_it", value: it });
+       await sleep(400);
+@@ -198,6 +221,7 @@
+     let done = 0;
+     const tick = () => ($("hc-progress").style.width = `${(100 * ++done) / total}%`);
+ 
++    await seesPatterns();
+     const it = await exposure();
+     tick();
+ 
+@@ -250,7 +274,10 @@
+     const ea = rows.reduce((s, r) => s + C.err(after[r.id], r.target), 0) / rows.length;
+     $("hc-summary").innerHTML =
+       `Average colour error <b>${eb.toFixed(0)}</b> before, <b>${ea.toFixed(0)}</b> after (0–255 scale, lower is better). ` +
+-      `TV gamma estimated at ${cal.gamma}.`;
++      `TV gamma estimated at ${cal.gamma}.` +
++      (ea >= eb * 0.8
++        ? "<br><span class=\"text-warning\">This is no better than before: something went wrong while measuring (the TV changed, or something moved). Discard it and run again.</span>"
++        : "");
+     const sw = (c) => `<span class="hc-sw" style="background:rgb(${c.map((v) => Math.round(v))})"></span> ${c.map((v) => Math.round(v)).join(", ")}`;
+     const tb = $("hc-report").tBodies[0];
+     tb.innerHTML = "";
+-- 
+2.54.0.windows.1
+
