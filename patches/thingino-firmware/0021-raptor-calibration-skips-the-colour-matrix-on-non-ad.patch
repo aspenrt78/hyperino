@@ -1,7 +1,7 @@
 From a71f1611a38d463cb642aabb1e1aee34cd740d52 Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 01:57:21 -0600
-Subject: [PATCH 21/23] raptor: calibration skips the colour matrix on
+Subject: [PATCH 21/24] raptor: calibration skips the colour matrix on
  non-additive TVs; UI hints
 
 - hyperion-cal.js: fit a colour matrix only when the TV's light adds up

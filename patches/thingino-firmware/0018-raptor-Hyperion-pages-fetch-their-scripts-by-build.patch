@@ -1,7 +1,7 @@
 From 1249879340da6b5d9b2ea29937b6f0943f3620e8 Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 20:57:46 -0600
-Subject: [PATCH 18/23] raptor: Hyperion pages fetch their scripts by build
+Subject: [PATCH 18/24] raptor: Hyperion pages fetch their scripts by build
 
 uhttpd sends max-age=600, so a browser kept running the old calibration
 wizard script after an update (a plain reload does not refetch scripts)

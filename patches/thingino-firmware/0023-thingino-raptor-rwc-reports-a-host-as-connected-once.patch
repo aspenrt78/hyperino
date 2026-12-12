@@ -1,7 +1,7 @@
 From f712e2bd35be44c9b8ecaad57dbe7fa978b3b217 Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 02:01:16 -0600
-Subject: [PATCH 23/23] thingino-raptor: rwc reports a host as connected once
+Subject: [PATCH 23/24] thingino-raptor: rwc reports a host as connected once
  it sends requests
 
 Raptor patch 0011. rwc missed the gadget's one-off CONNECT event when it

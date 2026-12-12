@@ -435,4 +435,13 @@ never carried EOF and the host completed each one only when the next frame's FID
 frame (33 ms) late, and counted twice. Kernel patch 0102 decides EOF against the payload size.
 Separately, the Webcam / Hyperion page said "USB host: not connected" while streaming: rwc missed
 the gadget's one-off CONNECT event after a restart; it now treats any host request as connected
-(Raptor patch 0011). Both compiled into a clean build (image sha256 e5200bf0…); not yet flashed.
+(Raptor patch 0011). Both compiled into a clean build (image sha256 e5200bf0…).
+
+**Flashed 2026-12-12 00:04** (`sysupgrade -B`, booted normally, no boot-ROM). **HW:** host
+uvcvideo now counts 30 frames/s and 2 payloads per frame (was 60 and 3), 0 errors; rwc reports
+`connected: true`; Hyperion reopened the camera on its own (udev kick). `raptor.conf` survived
+byte-identical, but **`/etc/raptor-rect.cal` was lost**: `sysupgrade -B` keeps only what
+`/etc/cfg-backup.list` names. Restored from the PC backup; `/etc/raptor-rect.cal` is now in the
+list (patch 0024; about 22 KB of the 64 KB backup partition, gzipped). The list was also edited
+on the camera, because the backup runs from the firmware being replaced. Latency not yet
+re-measured.
