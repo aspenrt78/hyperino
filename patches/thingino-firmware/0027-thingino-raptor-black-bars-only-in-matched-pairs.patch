@@ -1,0 +1,206 @@
+From 0ce85839c73428b0bf2f74636b389f64d221f71c Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 16:46:33 -0600
+Subject: [PATCH 27/27] thingino-raptor: black bars only in matched pairs
+
+Raptor patch 0015: a dark still edge on one side (a vignette) no longer
+becomes a bar; letterbox / pillarbox bars are added as pairs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../0015-rvd-black-bars-only-in-pairs.patch   | 183 ++++++++++++++++++
+ 1 file changed, 183 insertions(+)
+ create mode 100644 package/thingino-raptor/0015-rvd-black-bars-only-in-pairs.patch
+
+diff --git a/package/thingino-raptor/0015-rvd-black-bars-only-in-pairs.patch b/package/thingino-raptor/0015-rvd-black-bars-only-in-pairs.patch
+new file mode 100644
+index 0000000..4012459
+--- /dev/null
++++ b/package/thingino-raptor/0015-rvd-black-bars-only-in-pairs.patch
+@@ -0,0 +1,183 @@
++From 5fb7aeddea7807f7929fd5969ea0df0ee5b76006 Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 12 Dec 2026 16:46:32 -0600
++Subject: [PATCH] rvd: black bars only in matched pairs
++
++On the camera, a full-screen picture with a dark vignette on the left got
++a 6-column "bar" (and a 2-row one at the bottom): those columns were dark
++(43 against 64 in the centre) and barely moved for 10 s while the middle
++did. Darkness cannot tell them from real bars, which in daylight are about
++0.6 of the picture too. Letterbox and pillarbox bars come in pairs of
++about the same size; a still dark edge on one side does not. Bars are now
++only added as a pair (within 2 lines or a fifth, for corners that are not
++quite exact); each side still shrinks on its own the moment it moves.
++
++Tests: a dark still edge on one side is not a bar; 11 / 9 row bars are
++still a pair. The real film capture still gives top 11, bottom 10.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ rvd/rvd_rect_bars.c    | 65 +++++++++++++++++++++++++++++-------------
++ rvd/rvd_rect_bars.h    |  6 ++--
++ tests/test_rect_bars.c | 30 +++++++++++++++++++
++ 3 files changed, 79 insertions(+), 22 deletions(-)
++
++diff --git a/rvd/rvd_rect_bars.c b/rvd/rvd_rect_bars.c
++index 0e1ba97..d3d8e08 100644
++--- a/rvd/rvd_rect_bars.c
+++++ b/rvd/rvd_rect_bars.c
++@@ -96,30 +96,57 @@ static void line_update(rvd_bars_line_t *l, const int64_t *a, int n, int frames)
++ 		l->still = 0;
++ }
++ 
++-/* One side: lines[0] is at the edge. Shrinks at once where anything moves,
++- * grows only to a run of lines that have all been still for `hold`. */
++-static int side_update(const rvd_bars_t *b, const rvd_bars_line_t *lines, int count, int stride,
++-		       int cur, double centre_mean)
+++/* One side, lines[0] at the edge: shrinks at once where anything moves. */
+++static int side_shrink(const rvd_bars_line_t *lines, int stride, int cur)
++ {
++-	for (int i = 0; i < cur; i++) {
++-		if (lines[i * stride].inst_q > RVD_BARS_MOVE_Q) {
++-			cur = i;
++-			break;
++-		}
++-	}
+++	for (int i = 0; i < cur; i++)
+++		if (lines[i * stride].inst_q > RVD_BARS_MOVE_Q)
+++			return i;
+++	return cur;
+++}
++ 
++-	/* The run of still lines from the edge ends at the first one that is
++-	 * not darker than the picture: every line of a bar must be dark, or a
++-	 * paused picture's still rows would join the bar next to them. */
+++/* What this side could become: the run of lines from the edge that have all
+++ * been still for hold and are each darker than the picture (a paused
+++ * picture's still rows must not join the bar next to them). 0 when there is
+++ * no such run of 2 to max lines, or the centre has not moved lately. */
+++static int side_candidate(const rvd_bars_t *b, const rvd_bars_line_t *lines, int count, int stride,
+++			  double centre_mean)
+++{
++ 	int max = (int)(count * RVD_BARS_MAX_FRAC);
++ 	double dark = RVD_BARS_DARK_FRAC * centre_mean;
++ 	int cand = 0;
+++	if (b->since_centre_moved >= b->hold)
+++		return 0;
++ 	while (cand <= max && cand < count && lines[cand * stride].still >= b->hold &&
++ 	       lines[cand * stride].mean < dark)
++ 		cand++;
++-	if (cand > cur && cand >= 2 && cand <= max && b->since_centre_moved < b->hold)
++-		cur = cand;
++-	return cur;
+++	return cand >= 2 && cand <= max ? cand : 0;
+++}
+++
+++/* Letterbox and pillarbox bars come in pairs of about the same size; a dark,
+++ * still edge on one side only (a vignette, a dark corner of the set) does not.
+++ * Within 2 lines or a fifth, for corners that are not quite exact. */
+++static bool pair_ok(int a, int c)
+++{
+++	int hi = a > c ? a : c, d = a > c ? a - c : c - a;
+++	int tol = (hi + 4) / 5;
+++	return a && c && d <= (tol > 2 ? tol : 2);
+++}
+++
+++static void pair_update(const rvd_bars_t *b, const rvd_bars_line_t *lines, int count, int stride,
+++			double centre_mean, int *near, int *far)
+++{
+++	const rvd_bars_line_t *last = lines + (count - 1) * stride;
+++	*near = side_shrink(lines, stride, *near);
+++	*far = side_shrink(last, -stride, *far);
+++	int cn = side_candidate(b, lines, count, stride, centre_mean);
+++	int cf = side_candidate(b, last, count, -stride, centre_mean);
+++	if (!pair_ok(cn, cf))
+++		return;
+++	if (cn > *near)
+++		*near = cn;
+++	if (cf > *far)
+++		*far = cf;
++ }
++ 
++ void rvd_bars_update(rvd_bars_t *b, const uint8_t *yuyv)
++@@ -175,10 +202,8 @@ void rvd_bars_update(rvd_bars_t *b, const uint8_t *yuyv)
++ 		moved = false;
++ 	b->since_centre_moved = moved ? 0 : b->since_centre_moved + 1;
++ 
++-	b->top = side_update(b, b->rows, h, 1, b->top, centre);
++-	b->bottom = side_update(b, b->rows + h - 1, h, -1, b->bottom, centre);
++-	b->left = side_update(b, b->cols, w, 1, b->left, centre);
++-	b->right = side_update(b, b->cols + w - 1, w, -1, b->right, centre);
+++	pair_update(b, b->rows, h, 1, centre, &b->top, &b->bottom);
+++	pair_update(b, b->cols, w, 1, centre, &b->left, &b->right);
++ }
++ 
++ void rvd_bars_paint(const rvd_bars_t *b, uint8_t *yuyv)
++diff --git a/rvd/rvd_rect_bars.h b/rvd/rvd_rect_bars.h
++index f258296..7d1fc3c 100644
++--- a/rvd/rvd_rect_bars.h
+++++ b/rvd/rvd_rect_bars.h
++@@ -12,8 +12,10 @@
++  * light level and well above 1 where the picture moves.
++  *
++  * Outer lines still for `hold` frames become a bar when the centre of the
++- * picture moved recently (a paused picture adds nothing) and the lines are
++- * darker than the picture. A bar shrinks the moment anything in it moves.
+++ * picture moved recently (a paused picture adds nothing), every line is
+++ * darker than the picture, and the opposite side has a bar of about the same
+++ * size (bars come in pairs; a dark still edge on one side is a vignette).
+++ * A bar shrinks the moment anything in it moves.
++  * Bars are painted black (Y 0, U V 128), so the host's own black border
++  * detection sees true black.
++  *
++diff --git a/tests/test_rect_bars.c b/tests/test_rect_bars.c
++index 9996e31..a33ab3f 100644
++--- a/tests/test_rect_bars.c
+++++ b/tests/test_rect_bars.c
++@@ -184,6 +184,34 @@ TEST a_bright_still_edge_is_not_a_bar(void)
++ 	PASS();
++ }
++ 
+++TEST a_dark_still_edge_on_one_side_is_not_a_bar(void)
+++{
+++	scene_t s = {20, W, 0, H, true, 50, false, 0}; /* a vignette on the left only */
+++	rvd_bars_t b;
+++	uint8_t *buf = malloc(W * H * 2);
+++	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
+++	run(&b, &s, 0, LONG, buf);
+++	ASSERT_EQ(0, b.left);
+++	ASSERT_EQ(0, b.right);
+++	rvd_bars_free(&b);
+++	free(buf);
+++	PASS();
+++}
+++
+++TEST slightly_uneven_bars_are_still_a_pair(void)
+++{
+++	scene_t s = {0, W, 11, 81, true, 50, false, 0}; /* 11 rows top, 9 bottom */
+++	rvd_bars_t b;
+++	uint8_t *buf = malloc(W * H * 2);
+++	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
+++	run(&b, &s, 0, LONG, buf);
+++	ASSERT_EQ(11, b.top);
+++	ASSERT_EQ(9, b.bottom);
+++	rvd_bars_free(&b);
+++	free(buf);
+++	PASS();
+++}
+++
++ TEST paint_blackens_only_the_bars(void)
++ {
++ 	rvd_bars_t b;
++@@ -222,6 +250,8 @@ SUITE(rect_bars_suite)
++ 	RUN_TEST(pausing_keeps_the_bars_found);
++ 	RUN_TEST(picture_in_a_bar_drops_it_at_once);
++ 	RUN_TEST(a_bright_still_edge_is_not_a_bar);
+++	RUN_TEST(a_dark_still_edge_on_one_side_is_not_a_bar);
+++	RUN_TEST(slightly_uneven_bars_are_still_a_pair);
++ 	RUN_TEST(paint_blackens_only_the_bars);
++ 	RUN_TEST(init_rejects_bad_sizes);
++ }
++-- 
++2.54.0.windows.1
++
+-- 
+2.54.0.windows.1
+

@@ -1,0 +1,1033 @@
+From 8ca7b5df706b2e655e4b51d3f6516856fe75dfda Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 16:04:24 -0600
+Subject: [PATCH 26/27] thingino-raptor: black bar detection for the Hyperion
+ view
+
+Raptor patch 0014 finds letterbox / pillarbox bars in the [rect] view by
+stillness and sends them as true black, so Hyperion's border detection
+works on a camera picture. The Webcam / Hyperion page gets a switch
+("Black out letterbox bars"; Save keeps it) and a "Black bars" status
+row; json-hyperion.cgi gains a=bars and reports rvd rect-bars status.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...014-rvd-rect-black-bars-by-stillness.patch | 882 ++++++++++++++++++
+ .../thingino-raptor/files/www/a/hyperion.js   |  26 +
+ .../files/www/streamer-hyperion.html          |   7 +
+ .../files/www/x/json-hyperion.cgi             |  13 +-
+ 4 files changed, 926 insertions(+), 2 deletions(-)
+ create mode 100644 package/thingino-raptor/0014-rvd-rect-black-bars-by-stillness.patch
+
+diff --git a/package/thingino-raptor/0014-rvd-rect-black-bars-by-stillness.patch b/package/thingino-raptor/0014-rvd-rect-black-bars-by-stillness.patch
+new file mode 100644
+index 0000000..3860e53
+--- /dev/null
++++ b/package/thingino-raptor/0014-rvd-rect-black-bars-by-stillness.patch
+@@ -0,0 +1,882 @@
++From 21eeabb43197c6ee14ef09c32e9281b6b12e15ad Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 12 Dec 2026 16:04:24 -0600
++Subject: [PATCH] rvd: [rect] black bars found by stillness, sent as true black
++
++A camera filming a TV does not see letterbox bars as black: panel glow
++and the room reflected in a glossy screen put them near 70/255, far
++over Hyperion's 5 % black threshold, so its border detection never
++triggered. What still sets bars apart is that nothing in them moves.
++
++rvd_rect_bars: for every row and column of the [rect] view, the drift
++from its own long-term mean (after an affine fit, so light that covers
++the line -- the LEDs reflected in the screen -- cancels) over its
++frame-to-frame noise floor. About 1 for a still line at any light level;
++on a real capture bars read 0.3-1.7 and the moving picture 20-44.
++Outer lines still for [rect] bars_hold seconds (default 10) become a bar
++when the centre moved recently (a paused picture adds none) and every
++line is darker than the picture; at most 30 % of a side. A bar shrinks
++in the frame anything in it moves. Bars are painted Y 0 / UV 128.
++
++Integer work per pixel, a few doubles per line. [rect] bars = false by
++default; raptorctl rvd rect-bars on|off|status switches it live and
++updates the running config. Unit tests: letterbox, pillarbox, LED
++swings in the bars, paused picture, pausing keeps bars, picture in a bar
++drops it at once, bright still edge, paint. Replayed on a real capture,
++it finds the film's bars (top 11, bottom 10 of 90) after warm-up + hold,
++and none on an animated menu.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ raptorctl/raptorctl_dispatch.c |   2 +
++ raptorctl/raptorctl_help.c     |   1 +
++ rvd/Makefile                   |   2 +-
++ rvd/rvd.h                      |  10 ++
++ rvd/rvd_ctrl.c                 |  20 +++
++ rvd/rvd_rect.c                 |  63 +++++++++
++ rvd/rvd_rect_bars.c            | 205 +++++++++++++++++++++++++++++
++ rvd/rvd_rect_bars.h            |  67 ++++++++++
++ tests/Makefile                 |   1 +
++ tests/main.c                   |   2 +
++ tests/test_ctrl.c              |  46 +++++++
++ tests/test_rect_bars.c         | 227 +++++++++++++++++++++++++++++++++
++ 12 files changed, 645 insertions(+), 1 deletion(-)
++ create mode 100644 rvd/rvd_rect_bars.c
++ create mode 100644 rvd/rvd_rect_bars.h
++ create mode 100644 tests/test_rect_bars.c
++
++diff --git a/raptorctl/raptorctl_dispatch.c b/raptorctl/raptorctl_dispatch.c
++index 403b9c1..c5f7318 100644
++--- a/raptorctl/raptorctl_dispatch.c
+++++ b/raptorctl/raptorctl_dispatch.c
++@@ -121,6 +121,7 @@ static const struct cmd_arg args_rect[] = {
++ 	{"lens_k", A_STR}, {"tl", A_STR}, {"tr", A_STR}, {"br", A_STR}, {"bl", A_STR}, {NULL, A_END}};
++ 
++ static const struct cmd_arg args_rect_cal[] = {{"action", A_STR}, {"path", A_STR}, {NULL, A_END}};
+++static const struct cmd_arg args_rect_bars[] = {{"action", A_STR}, {NULL, A_END}};
++ 
++ static const struct cmd_arg args_ae_manual[] = {
++ 	{"control", A_STR}, {"value", A_STR}, {NULL, A_END}};
++@@ -286,6 +287,7 @@ static const struct cmd_def cmd_table[] = {
++ 	{"get-rect", NULL, 0, args_none},
++ 	{"set-rect", NULL, 5, args_rect},
++ 	{"rect-cal", NULL, 1, args_rect_cal},
+++	{"rect-bars", NULL, 1, args_rect_bars},
++ 
++ 	/* Sentinel */
++ 	{NULL, NULL, 0, NULL},
++diff --git a/raptorctl/raptorctl_help.c b/raptorctl/raptorctl_help.c
++index a2f59e4..291e80a 100644
++--- a/raptorctl/raptorctl_help.c
+++++ b/raptorctl/raptorctl_help.c
++@@ -88,6 +88,7 @@ const struct help_entry help_entries[] = {
++ 	{"rvd", "get-rect                            Show [rect] lens_k and corners"},
++ 	{"rvd", "set-rect <k> <tl> <tr> <br> <bl>    Live [rect] geometry; corners x,y in 0..1"},
++ 	{"rvd", "rect-cal <load [path]|on|off|status> [rect] colour calibration"},
+++	{"rvd", "rect-bars <on|off|status>           [rect] black bar detection"},
++ 	{"rvd", "set-max-again <val>                 Max analog gain"},
++ 	{"rvd", "set-max-dgain <val>                 Max digital gain"},
++ 	{"rvd", "set-dpc <val>                       Dead pixel correction (0-255)"},
++diff --git a/rvd/Makefile b/rvd/Makefile
++index 081f734..0c148cd 100644
++--- a/rvd/Makefile
+++++ b/rvd/Makefile
++@@ -1,4 +1,4 @@
++-SRCS := rvd_main.c rvd_pipeline.c rvd_frame_loop.c rvd_ctrl.c rvd_osd.c rvd_osd_pos.c rvd_osd_pool.c rvd_ivs.c rvd_ring_size.c rvd_frame_result.c rvd_ivs_raw.c rvd_rect.c rvd_rect_map.c rvd_rect_cal.c
+++SRCS := rvd_main.c rvd_pipeline.c rvd_frame_loop.c rvd_ctrl.c rvd_osd.c rvd_osd_pos.c rvd_osd_pool.c rvd_ivs.c rvd_ring_size.c rvd_frame_result.c rvd_ivs_raw.c rvd_rect.c rvd_rect_map.c rvd_rect_cal.c rvd_rect_bars.c
++ OBJS := $(SRCS:.c=.o)
++ BIN  := rvd
++ 
++diff --git a/rvd/rvd.h b/rvd/rvd.h
++index 48290a3..9225619 100644
++--- a/rvd/rvd.h
+++++ b/rvd/rvd.h
++@@ -317,6 +317,16 @@ struct rvd_rect_cal_info {
++ };
++ int rvd_rect_cal_cmd(rvd_state_t *st, const char *action, const char *path,
++ 		     struct rvd_rect_cal_info *info, const char **why);
+++/* Black bars (rvd_rect_bars.h): action "on" / "off" switch detection (and
+++ * update the running config), "status" only reports. Bars are in lines of
+++ * the [rect] view. 0 with info filled, or -1 with a reason. */
+++struct rvd_rect_bars_info {
+++	bool enabled;
+++	int hold_s;
+++	int top, bottom, left, right;
+++};
+++int rvd_rect_bars_cmd(rvd_state_t *st, const char *action, struct rvd_rect_bars_info *info,
+++		      const char **why);
++ int rvd_ivs_grab_raw(rvd_state_t *st, uint8_t *buf, size_t cap, uint32_t *size, uint32_t *w,
++ 		     uint32_t *h, int timeout_ms);
++ 
++diff --git a/rvd/rvd_ctrl.c b/rvd/rvd_ctrl.c
++index 48b5402..588e001 100644
++--- a/rvd/rvd_ctrl.c
+++++ b/rvd/rvd_ctrl.c
++@@ -2733,6 +2733,26 @@ static int handle_rect_cmd(const char *cmd, const char *cmd_json, rvd_state_t *s
++ 		return rss_ctrl_resp_json(resp, resp_size, r);
++ 	}
++ 
+++	/* rect-bars <on|off|status> */
+++	if (strcmp(cmd, "rect-bars") == 0) {
+++		char action[16] = "";
+++		if (rss_json_get_str(cmd_json, "action", action, sizeof(action)) != 0)
+++			return rss_ctrl_resp_error(resp, resp_size, "need on, off or status");
+++		struct rvd_rect_bars_info in;
+++		const char *why = "";
+++		if (rvd_rect_bars_cmd(st, action, &in, &why) != 0)
+++			return rss_ctrl_resp_error(resp, resp_size, why);
+++		cJSON *r = cJSON_CreateObject();
+++		cJSON_AddStringToObject(r, "status", "ok");
+++		cJSON_AddBoolToObject(r, "enabled", in.enabled);
+++		cJSON_AddNumberToObject(r, "hold_s", in.hold_s);
+++		cJSON_AddNumberToObject(r, "top", in.top);
+++		cJSON_AddNumberToObject(r, "bottom", in.bottom);
+++		cJSON_AddNumberToObject(r, "left", in.left);
+++		cJSON_AddNumberToObject(r, "right", in.right);
+++		return rss_ctrl_resp_json(resp, resp_size, r);
+++	}
+++
++ 	return 0;
++ }
++ 
++diff --git a/rvd/rvd_rect.c b/rvd/rvd_rect.c
++index dc6e73d..f729ff7 100644
++--- a/rvd/rvd_rect.c
+++++ b/rvd/rvd_rect.c
++@@ -21,6 +21,7 @@
++ #include "rvd.h"
++ #include "rvd_rect_map.h"
++ #include "rvd_rect_cal.h"
+++#include "rvd_rect_bars.h"
++ 
++ #define RECT_RING   "rect"
++ #define RECT_SLOTS  4
++@@ -52,6 +53,12 @@ typedef struct {
++ 	_Atomic bool cal_on;
++ 	char cal_path[128];   /* [rect] cal: what a restart loads */
++ 	char cal_loaded[128]; /* what is in use; another path is a trial */
+++	/* black bars: the thread owns the detector; the control thread reads
+++	 * the published sides and flips bars_on (reset when it comes on) */
+++	rvd_bars_t bars;
+++	_Atomic bool bars_on, bars_reset;
+++	_Atomic int bar_side[4]; /* top, bottom, left, right */
+++	int bars_hold_s;
++ } rvd_rect_t;
++ 
++ #define RECT_CAL_DEFAULT "/etc/raptor-rect.cal"
++@@ -137,6 +144,7 @@ static void *rect_thread(void *arg)
++ 			r->has_pending = false;
++ 			pthread_mutex_unlock(&r->lock);
++ 			rvd_rect_map_free(&old);
+++			atomic_store(&r->bars_reset, true); /* another picture: relearn */
++ 			RSS_INFO("rect: new geometry in use");
++ 		} else {
++ 			pthread_mutex_unlock(&r->lock);
++@@ -177,6 +185,18 @@ static void *rect_thread(void *arg)
++ 		if (r->cal.black && atomic_load(&r->cal_on))
++ 			rvd_rect_cal_apply(&r->cal, r->out);
++ 
+++		/* Bars are measured on the picture as sent, then painted black */
+++		if (atomic_load(&r->bars_on)) {
+++			if (atomic_exchange(&r->bars_reset, false))
+++				rvd_bars_reset(&r->bars);
+++			rvd_bars_update(&r->bars, r->out);
+++			rvd_bars_paint(&r->bars, r->out);
+++		}
+++		atomic_store(&r->bar_side[0], atomic_load(&r->bars_on) ? r->bars.top : 0);
+++		atomic_store(&r->bar_side[1], atomic_load(&r->bars_on) ? r->bars.bottom : 0);
+++		atomic_store(&r->bar_side[2], atomic_load(&r->bars_on) ? r->bars.left : 0);
+++		atomic_store(&r->bar_side[3], atomic_load(&r->bars_on) ? r->bars.right : 0);
+++
++ 		rss_ring_publish(r->ring, r->out, (uint32_t)r->ow * r->oh * 2, ts, 0, 1, RSS_SRC_SEQ_NONE);
++ 		atomic_fetch_add(&r->frames, 1);
++ 		if (rvd_ivs_owns_fs(st, r->fs_chn)) {
++@@ -240,6 +260,20 @@ int rvd_rect_start(rvd_state_t *st)
++ 		}
++ 	}
++ 
+++	/* Black bars: off unless [rect] bars = true; bars_hold is how long (s)
+++	 * a line must stay still before it can join a bar */
+++	int fps0 = st->streams[r->stream].enc_cfg.fps_num ? (int)st->streams[r->stream].enc_cfg.fps_num : 30;
+++	r->bars_hold_s = rss_config_get_int(cfg, "rect", "bars_hold", 10);
+++	if (r->bars_hold_s < 1 || r->bars_hold_s > 120)
+++		r->bars_hold_s = 10;
+++	if (rvd_bars_init(&r->bars, r->ow, r->oh, r->bars_hold_s * fps0) != 0) {
+++		RSS_ERROR("rect: no memory for bar detection");
+++		goto fail;
+++	}
+++	atomic_store(&r->bars_on, rss_config_get_bool(cfg, "rect", "bars", false));
+++	if (atomic_load(&r->bars_on))
+++		RSS_INFO("rect: black bar detection on (hold %d s)", r->bars_hold_s);
+++
++ 	size_t fsz = (size_t)r->ow * r->oh * 2;
++ 	r->out = malloc(fsz);
++ 	r->ring = rss_ring_create(RECT_RING, RECT_SLOTS, (uint32_t)(fsz * (RECT_SLOTS + 2)));
++@@ -273,6 +307,7 @@ fail:
++ 	free(r->out);
++ 	rvd_rect_map_free(&r->map);
++ 	rvd_rect_cal_free(&r->cal);
+++	rvd_bars_free(&r->bars);
++ 	pthread_mutex_destroy(&r->lock);
++ 	free(r);
++ 	return -1;
++@@ -291,6 +326,7 @@ void rvd_rect_stop(rvd_state_t *st)
++ 	rvd_rect_map_free(&r->pending);
++ 	rvd_rect_cal_free(&r->cal);
++ 	rvd_rect_cal_free(&r->cal_pending);
+++	rvd_bars_free(&r->bars);
++ 	pthread_mutex_destroy(&r->lock);
++ 	free(r);
++ 	st->rect = NULL;
++@@ -409,3 +445,30 @@ int rvd_rect_cal_cmd(rvd_state_t *st, const char *action, const char *path,
++ 	snprintf(info->loaded_from, sizeof(info->loaded_from), "%s", r->cal_loaded);
++ 	return 0;
++ }
+++
+++int rvd_rect_bars_cmd(rvd_state_t *st, const char *action, struct rvd_rect_bars_info *info,
+++		      const char **why)
+++{
+++	rvd_rect_t *r = st->rect;
+++	if (!r) {
+++		*why = "[rect] is not running";
+++		return -1;
+++	}
+++	if (!strcmp(action, "on") || !strcmp(action, "off")) {
+++		bool on = action[1] == 'n';
+++		if (on && !atomic_load(&r->bars_on))
+++			atomic_store(&r->bars_reset, true); /* start from what it sees now */
+++		atomic_store(&r->bars_on, on);
+++		rss_config_set_str(st->cfg, "rect", "bars", on ? "true" : "false");
+++	} else if (strcmp(action, "status") != 0) {
+++		*why = "action: on, off or status";
+++		return -1;
+++	}
+++	info->enabled = atomic_load(&r->bars_on);
+++	info->hold_s = r->bars_hold_s;
+++	info->top = atomic_load(&r->bar_side[0]);
+++	info->bottom = atomic_load(&r->bar_side[1]);
+++	info->left = atomic_load(&r->bar_side[2]);
+++	info->right = atomic_load(&r->bar_side[3]);
+++	return 0;
+++}
++diff --git a/rvd/rvd_rect_bars.c b/rvd/rvd_rect_bars.c
++new file mode 100644
++index 0000000..0e1ba97
++--- /dev/null
+++++ b/rvd/rvd_rect_bars.c
++@@ -0,0 +1,205 @@
+++/*
+++ * rvd_rect_bars.c -- black bars in the [rect] view, found by stillness
+++ * (see rvd_rect_bars.h)
+++ */
+++
+++#include <stdlib.h>
+++#include <string.h>
+++
+++#include "rvd_rect_bars.h"
+++
+++#define M_SHIFT	   6	/* long-term mean: EMA over 64 frames (~2 s at 30 fps) */
+++#define WARMUP	   (4 << M_SHIFT) /* frames before the mean is trusted */
+++#define NOISE_EPS  0.25 /* SS/n floor: clipped (all-black) lines have no noise */
+++#define NACC	   8
+++
+++enum { S_M, S_MM, S_C, S_CC, S_MC, S_P, S_PP, S_PC };
+++
+++int rvd_bars_init(rvd_bars_t *b, int w, int h, int hold)
+++{
+++	memset(b, 0, sizeof(*b));
+++	if (w < 8 || h < 8 || (w & 1) || hold < 1)
+++		return -1;
+++	b->w = w;
+++	b->h = h;
+++	b->hold = hold;
+++	b->m = calloc((size_t)w * h, sizeof(*b->m));
+++	b->prev = calloc((size_t)w * h, 1);
+++	b->acc = calloc((size_t)(w + h) * NACC, sizeof(*b->acc));
+++	b->rows = calloc((size_t)h, sizeof(*b->rows));
+++	b->cols = calloc((size_t)w, sizeof(*b->cols));
+++	if (!b->m || !b->prev || !b->acc || !b->rows || !b->cols) {
+++		rvd_bars_free(b);
+++		return -1;
+++	}
+++	return 0;
+++}
+++
+++void rvd_bars_free(rvd_bars_t *b)
+++{
+++	free(b->m);
+++	free(b->prev);
+++	free(b->acc);
+++	free(b->rows);
+++	free(b->cols);
+++	memset(b, 0, sizeof(*b));
+++}
+++
+++void rvd_bars_reset(rvd_bars_t *b)
+++{
+++	memset(b->rows, 0, (size_t)b->h * sizeof(*b->rows));
+++	memset(b->cols, 0, (size_t)b->w * sizeof(*b->cols));
+++	b->frames = 0;
+++	b->since_centre_moved = 0;
+++	b->top = b->bottom = b->left = b->right = 0;
+++}
+++
+++/* Residual sum of squares of y fitted as a + b x, per sample. */
+++static double ssr(double n, double sx, double sxx, double sy, double syy, double sxy)
+++{
+++	double vy = syy - sy * sy / n;
+++	double vx = sxx - sx * sx / n;
+++	double cxy = sxy - sx * sy / n;
+++	double r = vx > 1e-9 ? vy - cxy * cxy / vx : vy;
+++	return r > 0 ? r / n : 0;
+++}
+++
+++static void line_update(rvd_bars_line_t *l, const int64_t *a, int n, int frames)
+++{
+++	double dn = n;
+++	/* drift: this frame against the long-term mean (x16, scale-free) */
+++	double drift = ssr(dn, (double)a[S_M], (double)a[S_MM], (double)a[S_C], (double)a[S_CC],
+++			   (double)a[S_MC]);
+++	/* noise: this frame against the last; two noisy frames, so halve */
+++	double nf = ssr(dn, (double)a[S_P], (double)a[S_PP], (double)a[S_C], (double)a[S_CC],
+++			(double)a[S_PC]) / 2;
+++
+++	if (!l->primed) {
+++		l->noise = nf;
+++		l->long_e = drift;
+++		l->primed = true;
+++	}
+++	/* Noise floor: follows quiet frames down quickly, rises slowly and
+++	 * never on a frame with motion in it. */
+++	if (nf < l->noise)
+++		l->noise += (nf - l->noise) / 8;
+++	else
+++		l->noise += ((nf < 1.5 * l->noise ? nf : 1.5 * l->noise) - l->noise) / 64;
+++	l->long_e += (drift - l->long_e) / 16;
+++
+++	double floor = l->noise > NOISE_EPS ? l->noise : NOISE_EPS;
+++	l->inst_q = drift / floor;
+++	l->mean = (double)a[S_M] / dn / 16.0;
+++	if (frames > WARMUP && l->long_e / floor < RVD_BARS_STILL_Q)
+++		l->still++;
+++	else
+++		l->still = 0;
+++}
+++
+++/* One side: lines[0] is at the edge. Shrinks at once where anything moves,
+++ * grows only to a run of lines that have all been still for `hold`. */
+++static int side_update(const rvd_bars_t *b, const rvd_bars_line_t *lines, int count, int stride,
+++		       int cur, double centre_mean)
+++{
+++	for (int i = 0; i < cur; i++) {
+++		if (lines[i * stride].inst_q > RVD_BARS_MOVE_Q) {
+++			cur = i;
+++			break;
+++		}
+++	}
+++
+++	/* The run of still lines from the edge ends at the first one that is
+++	 * not darker than the picture: every line of a bar must be dark, or a
+++	 * paused picture's still rows would join the bar next to them. */
+++	int max = (int)(count * RVD_BARS_MAX_FRAC);
+++	double dark = RVD_BARS_DARK_FRAC * centre_mean;
+++	int cand = 0;
+++	while (cand <= max && cand < count && lines[cand * stride].still >= b->hold &&
+++	       lines[cand * stride].mean < dark)
+++		cand++;
+++	if (cand > cur && cand >= 2 && cand <= max && b->since_centre_moved < b->hold)
+++		cur = cand;
+++	return cur;
+++}
+++
+++void rvd_bars_update(rvd_bars_t *b, const uint8_t *yuyv)
+++{
+++	const int w = b->w, h = b->h;
+++
+++	if (b->frames == 0) {
+++		for (int i = 0; i < w * h; i++) {
+++			b->prev[i] = yuyv[i * 2];
+++			b->m[i] = (uint16_t)(yuyv[i * 2] << 4);
+++		}
+++		b->frames = 1;
+++		return;
+++	}
+++
+++	int64_t *racc = b->acc, *cacc = b->acc + (size_t)h * NACC;
+++	memset(b->acc, 0, (size_t)(w + h) * NACC * sizeof(*b->acc));
+++	for (int y = 0; y < h; y++) {
+++		int64_t *ra = racc + (size_t)y * NACC;
+++		for (int x = 0; x < w; x++) {
+++			int i = y * w + x;
+++			int32_t c = yuyv[i * 2], p = b->prev[i], m = b->m[i];
+++			int64_t *ca = cacc + (size_t)x * NACC;
+++			int32_t mm = m * m, cc = c * c, mc = m * c, pp = p * p, pc = p * c;
+++			ra[S_M] += m, ra[S_MM] += mm, ra[S_C] += c, ra[S_CC] += cc, ra[S_MC] += mc;
+++			ra[S_P] += p, ra[S_PP] += pp, ra[S_PC] += pc;
+++			ca[S_M] += m, ca[S_MM] += mm, ca[S_C] += c, ca[S_CC] += cc, ca[S_MC] += mc;
+++			ca[S_P] += p, ca[S_PP] += pp, ca[S_PC] += pc;
+++			b->m[i] = (uint16_t)(m + (((c << 4) - m) >> M_SHIFT));
+++			b->prev[i] = (uint8_t)c;
+++		}
+++	}
+++	b->frames++;
+++
+++	for (int y = 0; y < h; y++)
+++		line_update(&b->rows[y], racc + (size_t)y * NACC, w, b->frames);
+++	for (int x = 0; x < w; x++)
+++		line_update(&b->cols[x], cacc + (size_t)x * NACC, h, b->frames);
+++
+++	/* The centre (middle half both ways) tells a playing picture from a
+++	 * paused one, and gives the brightness a bar must stay under. */
+++	bool moved = false;
+++	double centre = 0;
+++	int nc = 0;
+++	for (int y = h / 4; y < h - h / 4; y++, nc++) {
+++		moved |= b->rows[y].inst_q > RVD_BARS_MOVE_Q;
+++		centre += b->rows[y].mean;
+++	}
+++	for (int x = w / 4; x < w - w / 4; x++)
+++		moved |= b->cols[x].inst_q > RVD_BARS_MOVE_Q;
+++	centre /= nc;
+++	if (b->frames <= WARMUP)
+++		moved = false;
+++	b->since_centre_moved = moved ? 0 : b->since_centre_moved + 1;
+++
+++	b->top = side_update(b, b->rows, h, 1, b->top, centre);
+++	b->bottom = side_update(b, b->rows + h - 1, h, -1, b->bottom, centre);
+++	b->left = side_update(b, b->cols, w, 1, b->left, centre);
+++	b->right = side_update(b, b->cols + w - 1, w, -1, b->right, centre);
+++}
+++
+++void rvd_bars_paint(const rvd_bars_t *b, uint8_t *yuyv)
+++{
+++	const int w = b->w, h = b->h;
+++	if (!b->top && !b->bottom && !b->left && !b->right)
+++		return;
+++	for (int y = 0; y < h; y++) {
+++		bool row = y < b->top || y >= h - b->bottom;
+++		uint8_t *line = yuyv + (size_t)y * w * 2;
+++		for (int x = 0; x < w; x += 2) {
+++			bool a = row || x < b->left || x >= w - b->right;
+++			bool c = row || x + 1 < b->left || x + 1 >= w - b->right;
+++			if (!a && !c)
+++				continue;
+++			if (a)
+++				line[x * 2] = 0;
+++			if (c)
+++				line[x * 2 + 2] = 0;
+++			line[x * 2 + 1] = 128;
+++			line[x * 2 + 3] = 128;
+++		}
+++	}
+++}
++diff --git a/rvd/rvd_rect_bars.h b/rvd/rvd_rect_bars.h
++new file mode 100644
++index 0000000..f258296
++--- /dev/null
+++++ b/rvd/rvd_rect_bars.h
++@@ -0,0 +1,67 @@
+++/*
+++ * rvd_rect_bars.h -- black bars (letterbox / pillarbox) in the [rect] view,
+++ * found by stillness rather than by brightness
+++ *
+++ * A camera filming a TV does not see black bars as black: panel glow and
+++ * reflections in a glossy screen lift them well above any fixed threshold.
+++ * What still sets them apart is that nothing in them moves. For every row
+++ * and column this compares how far the line has drifted from its own
+++ * long-term average (after an affine fit, so brightness changes that cover
+++ * the line -- room light, the LEDs reflected in the screen -- cancel) with
+++ * its frame-to-frame noise. The ratio is about 1 for a still line at any
+++ * light level and well above 1 where the picture moves.
+++ *
+++ * Outer lines still for `hold` frames become a bar when the centre of the
+++ * picture moved recently (a paused picture adds nothing) and the lines are
+++ * darker than the picture. A bar shrinks the moment anything in it moves.
+++ * Bars are painted black (Y 0, U V 128), so the host's own black border
+++ * detection sees true black.
+++ *
+++ * Integer work per pixel, a few double operations per line.
+++ */
+++
+++#ifndef RVD_RECT_BARS_H
+++#define RVD_RECT_BARS_H
+++
+++#include <stdbool.h>
+++#include <stdint.h>
+++
+++typedef struct {
+++	double long_e; /* EMA of the drift from the long-term mean (residual SS / n) */
+++	double noise;  /* noise floor of the frame-to-frame residual (SS / n) */
+++	double inst_q; /* this frame's drift / noise */
+++	double mean;   /* long-term mean luma */
+++	int still;     /* frames in a row with a still EMA ratio */
+++	bool primed;
+++} rvd_bars_line_t;
+++
+++typedef struct {
+++	int w, h;
+++	int hold;	  /* frames a line must stay still to join a bar */
+++	uint16_t *m;	  /* long-term mean per pixel, luma x16 */
+++	uint8_t *prev;	  /* previous frame's luma */
+++	int64_t *acc;	  /* per-line sums, (w + h) x 8 */
+++	rvd_bars_line_t *rows, *cols;
+++	int frames;
+++	int since_centre_moved; /* frames since the centre of the picture moved */
+++	int top, bottom, left, right; /* current bars, in lines */
+++} rvd_bars_t;
+++
+++/* hold: frames of stillness before a line can join a bar. 0 or -1. */
+++int rvd_bars_init(rvd_bars_t *b, int w, int h, int hold);
+++void rvd_bars_free(rvd_bars_t *b);
+++/* Forget what was learned and drop the bars (new geometry, off and on). */
+++void rvd_bars_reset(rvd_bars_t *b);
+++
+++/* Measure one packed YUYV frame (w x h) and update the bars. */
+++void rvd_bars_update(rvd_bars_t *b, const uint8_t *yuyv);
+++/* Paint the current bars black in a YUYV frame. */
+++void rvd_bars_paint(const rvd_bars_t *b, uint8_t *yuyv);
+++
+++/* Thresholds, exposed for the tests. */
+++#define RVD_BARS_STILL_Q   4.0 /* EMA ratio below this: still (real bars 0.3-1.7) */
+++#define RVD_BARS_MOVE_Q    8.0 /* frame ratio above this: moving (picture 20-40) */
+++#define RVD_BARS_MAX_FRAC  0.30 /* a bar covers at most this much of a side */
+++#define RVD_BARS_DARK_FRAC 0.80 /* a bar is darker than this x the centre */
+++
+++#endif /* RVD_RECT_BARS_H */
++diff --git a/tests/Makefile b/tests/Makefile
++index b5b8a06..f0d12af 100644
++--- a/tests/Makefile
+++++ b/tests/Makefile
++@@ -30,6 +30,7 @@ TEST_SRCS = main.c test_rtp_info.c test_rsd_net.c test_rsd_conn.c test_rsd_tls_i
++             test_ivs_raw.c ../rvd/rvd_ivs_raw.c \
++             test_rect_map.c ../rvd/rvd_rect_map.c \
++             test_rect_cal.c ../rvd/rvd_rect_cal.c \
+++            test_rect_bars.c ../rvd/rvd_rect_bars.c \
++             test_osd_pos.c ../rvd/rvd_osd_pos.c \
++             test_osd_pool.c ../rvd/rvd_osd_pool.c \
++             test_rmd_track.c test_rmd_tracker.c
++diff --git a/tests/main.c b/tests/main.c
++index 619d019..ccb50f1 100644
++--- a/tests/main.c
+++++ b/tests/main.c
++@@ -52,6 +52,7 @@ extern SUITE(ivs_rate_suite);
++ extern SUITE(ivs_raw_suite);
++ extern SUITE(rect_map_suite);
++ extern SUITE(rect_cal_suite);
+++extern SUITE(rect_bars_suite);
++ extern SUITE(rmd_track_suite);
++ extern SUITE(rmd_tracker_suite);
++ 
++@@ -112,6 +113,7 @@ int main(int argc, char **argv)
++ 	RUN_SUITE(ivs_raw_suite);
++ 	RUN_SUITE(rect_map_suite);
++ 	RUN_SUITE(rect_cal_suite);
+++	RUN_SUITE(rect_bars_suite);
++ 	RUN_SUITE(rmd_track_suite);
++ 	RUN_SUITE(rmd_tracker_suite);
++ 	GREATEST_MAIN_END();
++diff --git a/tests/test_ctrl.c b/tests/test_ctrl.c
++index 4ac1b3f..0e6e158 100644
++--- a/tests/test_ctrl.c
+++++ b/tests/test_ctrl.c
++@@ -412,6 +412,28 @@ int rvd_rect_cal_cmd(rvd_state_t *st, const char *action, const char *path,
++ 	return 0;
++ }
++ 
+++static bool rect_bars_on;
+++int rvd_rect_bars_cmd(rvd_state_t *st, const char *action, struct rvd_rect_bars_info *info,
+++		      const char **why)
+++{
+++	(void)st;
+++	if (!rect_stub.running) {
+++		*why = "[rect] is not running";
+++		return -1;
+++	}
+++	if (!strcmp(action, "on") || !strcmp(action, "off"))
+++		rect_bars_on = action[1] == 'n';
+++	else if (strcmp(action, "status")) {
+++		*why = "action: on, off or status";
+++		return -1;
+++	}
+++	info->enabled = rect_bars_on;
+++	info->hold_s = 10;
+++	info->top = info->bottom = rect_bars_on ? 11 : 0;
+++	info->left = info->right = 0;
+++	return 0;
+++}
+++
++ int rvd_ivs_grab_raw(rvd_state_t *st, uint8_t *buf, size_t cap, uint32_t *size, uint32_t *w,
++ 		     uint32_t *h, int timeout_ms)
++ {
++@@ -1589,6 +1611,29 @@ TEST rect_cal_passes_action_and_path(void)
++ 	PASS();
++ }
++ 
+++TEST rect_bars_switches_and_reports(void)
+++{
+++	setup();
+++	memset(&rect_stub, 0, sizeof(rect_stub));
+++	rect_stub.running = 1;
+++	call("{\"cmd\":\"rect-bars\",\"action\":\"on\"}");
+++	ASSERT(strstr(resp, "\"enabled\":true") != NULL);
+++	ASSERT(strstr(resp, "\"top\":11") != NULL);
+++	ASSERT(strstr(resp, "\"hold_s\":10") != NULL);
+++	call("{\"cmd\":\"rect-bars\",\"action\":\"off\"}");
+++	ASSERT(strstr(resp, "\"enabled\":false") != NULL);
+++	ASSERT(strstr(resp, "\"top\":0") != NULL);
+++	call("{\"cmd\":\"rect-bars\",\"action\":\"dance\"}");
+++	ASSERT(strstr(resp, "\"error\"") != NULL);
+++	call("{\"cmd\":\"rect-bars\"}");
+++	ASSERT(strstr(resp, "\"error\"") != NULL);
+++	rect_stub.running = 0;
+++	call("{\"cmd\":\"rect-bars\",\"action\":\"status\"}");
+++	ASSERT(strstr(resp, "not running") != NULL);
+++	teardown();
+++	PASS();
+++}
+++
++ /* ══════════════════════════════════════════════════════════════════
++  *  Suite
++  * ══════════════════════════════════════════════════════════════════ */
++@@ -1691,4 +1736,5 @@ SUITE(ctrl_suite)
++ 	RUN_TEST(rect_commands_without_rect_say_so);
++ 	RUN_TEST(get_rect_reports_geometry);
++ 	RUN_TEST(rect_cal_passes_action_and_path);
+++	RUN_TEST(rect_bars_switches_and_reports);
++ }
++diff --git a/tests/test_rect_bars.c b/tests/test_rect_bars.c
++new file mode 100644
++index 0000000..9996e31
++--- /dev/null
+++++ b/tests/test_rect_bars.c
++@@ -0,0 +1,227 @@
+++/*
+++ * test_rect_bars.c -- black bar detection in the [rect] view
+++ */
+++
+++#include <math.h>
+++#include <stdlib.h>
+++#include <string.h>
+++
+++#include "greatest.h"
+++#include "../rvd/rvd_rect_bars.h"
+++
+++#define W 160
+++#define H 90
+++#define HOLD 60
+++#define LONG 700 /* frames: warm-up (256) + hold + margin */
+++
+++static uint32_t rng = 1;
+++static double noise(double sigma)
+++{
+++	double s = 0;
+++	for (int i = 0; i < 4; i++) {
+++		rng = rng * 1664525u + 1013904223u;
+++		s += (rng >> 8) / 16777216.0 - 0.5;
+++	}
+++	return s * sigma * 1.732; /* sum of 4 uniforms: sd 0.577 */
+++}
+++
+++static uint8_t clamp8(double v)
+++{
+++	return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)(v + 0.5);
+++}
+++
+++/* A scene: picture inside [x0,x1) x [y0,y1), bars outside. */
+++typedef struct {
+++	int x0, x1, y0, y1;
+++	bool picture_moves; /* false: a paused picture */
+++	double bar_level;   /* bars: base level of the reflected room */
+++	bool led_swing;	    /* bars brighten and dim with the LEDs */
+++	int motion_rows;    /* > 0: rows [0, motion_rows) also move (content in the bar) */
+++} scene_t;
+++
+++static void frame(const scene_t *s, int k, uint8_t *out)
+++{
+++	int t = s->picture_moves ? k : 0;
+++	double led = s->led_swing ? 1.0 + 0.5 * sin(k / 9.0) : 1.0;
+++	for (int y = 0; y < H; y++) {
+++		for (int x = 0; x < W; x++) {
+++			bool pic = x >= s->x0 && x < s->x1 && y >= s->y0 && y < s->y1;
+++			bool moving_bar = y < s->motion_rows;
+++			double v;
+++			if (pic || moving_bar)
+++				v = 120 + 60 * sin(x * 0.21 + t * 0.15) * cos(y * 0.17 - t * 0.05);
+++			else /* reflected room: a fixed pattern, scaled by the LED light */
+++				v = s->bar_level * led * (0.7 + 0.3 * sin(x * 0.5) * sin(y * 0.7));
+++			v += noise(2.0);
+++			uint8_t *p = out + (size_t)(y * W + x) * 2;
+++			p[0] = clamp8(v);
+++			p[1] = 128;
+++		}
+++	}
+++}
+++
+++static void run(rvd_bars_t *b, const scene_t *s, int from, int to, uint8_t *buf)
+++{
+++	for (int k = from; k < to; k++) {
+++		frame(s, k, buf);
+++		rvd_bars_update(b, buf);
+++	}
+++}
+++
+++static const scene_t letterbox = {0, W, 11, 79, true, 50, false, 0};
+++
+++TEST letterbox_is_found_after_the_hold(void)
+++{
+++	rvd_bars_t b;
+++	uint8_t *buf = malloc(W * H * 2);
+++	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
+++	run(&b, &letterbox, 0, 280, buf);
+++	ASSERT_EQ(0, b.top); /* still warming up / holding */
+++	run(&b, &letterbox, 280, LONG, buf);
+++	ASSERT_EQ(11, b.top);
+++	ASSERT_EQ(11, b.bottom);
+++	ASSERT_EQ(0, b.left);
+++	ASSERT_EQ(0, b.right);
+++	rvd_bars_free(&b);
+++	free(buf);
+++	PASS();
+++}
+++
+++TEST pillarbox_is_found(void)
+++{
+++	scene_t s = {20, 140, 0, H, true, 50, false, 0};
+++	rvd_bars_t b;
+++	uint8_t *buf = malloc(W * H * 2);
+++	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
+++	run(&b, &s, 0, LONG, buf);
+++	ASSERT_EQ(20, b.left);
+++	ASSERT_EQ(20, b.right);
+++	ASSERT_EQ(0, b.top);
+++	ASSERT_EQ(0, b.bottom);
+++	rvd_bars_free(&b);
+++	free(buf);
+++	PASS();
+++}
+++
+++TEST reflected_led_light_does_not_count_as_motion(void)
+++{
+++	scene_t s = letterbox;
+++	s.led_swing = true;
+++	rvd_bars_t b;
+++	uint8_t *buf = malloc(W * H * 2);
+++	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
+++	run(&b, &s, 0, LONG, buf);
+++	ASSERT_EQ(11, b.top);
+++	ASSERT_EQ(11, b.bottom);
+++	rvd_bars_free(&b);
+++	free(buf);
+++	PASS();
+++}
+++
+++TEST a_paused_picture_adds_no_bars(void)
+++{
+++	scene_t s = letterbox;
+++	s.picture_moves = false;
+++	rvd_bars_t b;
+++	uint8_t *buf = malloc(W * H * 2);
+++	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
+++	run(&b, &s, 0, LONG, buf);
+++	ASSERT_EQ(0, b.top);
+++	ASSERT_EQ(0, b.bottom);
+++	ASSERT_EQ(0, b.left);
+++	ASSERT_EQ(0, b.right);
+++	rvd_bars_free(&b);
+++	free(buf);
+++	PASS();
+++}
+++
+++TEST pausing_keeps_the_bars_found(void)
+++{
+++	scene_t paused = letterbox;
+++	paused.picture_moves = false;
+++	rvd_bars_t b;
+++	uint8_t *buf = malloc(W * H * 2);
+++	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
+++	run(&b, &letterbox, 0, LONG, buf);
+++	ASSERT_EQ(11, b.top);
+++	run(&b, &paused, LONG, LONG + 300, buf);
+++	ASSERT_EQ(11, b.top);
+++	ASSERT_EQ(11, b.bottom);
+++	rvd_bars_free(&b);
+++	free(buf);
+++	PASS();
+++}
+++
+++TEST picture_in_a_bar_drops_it_at_once(void)
+++{
+++	scene_t full = letterbox;
+++	full.motion_rows = 11; /* the picture now fills the top bar too */
+++	rvd_bars_t b;
+++	uint8_t *buf = malloc(W * H * 2);
+++	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
+++	run(&b, &letterbox, 0, LONG, buf);
+++	ASSERT_EQ(11, b.top);
+++	run(&b, &full, LONG, LONG + 1, buf);
+++	ASSERT_EQ(0, b.top);
+++	ASSERT_EQ(11, b.bottom);
+++	rvd_bars_free(&b);
+++	free(buf);
+++	PASS();
+++}
+++
+++TEST a_bright_still_edge_is_not_a_bar(void)
+++{
+++	scene_t s = letterbox;
+++	s.bar_level = 220; /* still, but brighter than the picture */
+++	rvd_bars_t b;
+++	uint8_t *buf = malloc(W * H * 2);
+++	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
+++	run(&b, &s, 0, LONG, buf);
+++	ASSERT_EQ(0, b.top);
+++	ASSERT_EQ(0, b.bottom);
+++	rvd_bars_free(&b);
+++	free(buf);
+++	PASS();
+++}
+++
+++TEST paint_blackens_only_the_bars(void)
+++{
+++	rvd_bars_t b;
+++	uint8_t *buf = malloc(W * H * 2);
+++	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
+++	memset(buf, 77, W * H * 2);
+++	b.top = 2;
+++	b.left = 3;
+++	rvd_bars_paint(&b, buf);
+++	ASSERT_EQ(0, buf[(1 * W + 80) * 2]);	   /* top bar: Y */
+++	ASSERT_EQ(128, buf[(1 * W + 80) * 2 + 1]); /* and chroma */
+++	ASSERT_EQ(0, buf[(50 * W + 2) * 2]);	   /* left bar */
+++	ASSERT_EQ(77, buf[(50 * W + 3) * 2]);	   /* first picture column */
+++	ASSERT_EQ(77, buf[(50 * W + 80) * 2]);	   /* picture */
+++	ASSERT_EQ(77, buf[(50 * W + 80) * 2 + 1]);
+++	rvd_bars_free(&b);
+++	free(buf);
+++	PASS();
+++}
+++
+++TEST init_rejects_bad_sizes(void)
+++{
+++	rvd_bars_t b;
+++	ASSERT_EQ(-1, rvd_bars_init(&b, 7, 90, 10));
+++	ASSERT_EQ(-1, rvd_bars_init(&b, 161, 90, 10));
+++	ASSERT_EQ(-1, rvd_bars_init(&b, 160, 90, 0));
+++	PASS();
+++}
+++
+++SUITE(rect_bars_suite)
+++{
+++	RUN_TEST(letterbox_is_found_after_the_hold);
+++	RUN_TEST(pillarbox_is_found);
+++	RUN_TEST(reflected_led_light_does_not_count_as_motion);
+++	RUN_TEST(a_paused_picture_adds_no_bars);
+++	RUN_TEST(pausing_keeps_the_bars_found);
+++	RUN_TEST(picture_in_a_bar_drops_it_at_once);
+++	RUN_TEST(a_bright_still_edge_is_not_a_bar);
+++	RUN_TEST(paint_blackens_only_the_bars);
+++	RUN_TEST(init_rejects_bad_sizes);
+++}
++-- 
++2.54.0.windows.1
++
+diff --git a/package/thingino-raptor/files/www/a/hyperion.js b/package/thingino-raptor/files/www/a/hyperion.js
+index 70d387b..0644e55 100644
+--- a/package/thingino-raptor/files/www/a/hyperion.js
++++ b/package/thingino-raptor/files/www/a/hyperion.js
+@@ -272,6 +272,15 @@
+ 
+   /* ── status ── */
+ 
++  function barsText(b) {
++    if (!b || b.status !== "ok") return "—";
++    if (!b.enabled) return "detection off";
++    const s = [["top", b.top], ["bottom", b.bottom], ["left", b.left], ["right", b.right]]
++      .filter(([, n]) => n > 0)
++      .map(([k, n]) => `${k} ${n}`);
++    return s.length ? `${s.join(", ")} lines` : "none found";
++  }
++
+   function statusRows(d) {
+     const w = d.rwc || {}, st = w.stats || {}, r = d.rect, ae = d.ae || {};
+     const rows = [
+@@ -281,6 +290,7 @@
+       ["Host stalls", `${st.host_timeouts || 0} (USB sessions ${st.sessions || 0})`],
+       ["Straightened view", r ? `${r.width}×${r.height} from stream ${r.stream}, ${r.frames} frames` : "off ([rect] not running)"],
+       ["Exposure now", ae.exposure_us ? `${ae.exposure_us} µs (total gain ${ae.total_gain})` : "—"],
++      ["Black bars", barsText(d.bars)],
+     ];
+     const tb = $("hy-status").tBodies[0];
+     tb.innerHTML = "";
+@@ -296,6 +306,11 @@
+       const res = await fetch(CGI, { cache: "no-store" });
+       const d = await res.json();
+       statusRows(d);
++      const bars = $("hy-bars");
++      if (d.bars && d.bars.status === "ok") {
++        bars.disabled = false;
++        if (document.activeElement !== bars) bars.checked = !!d.bars.enabled;
++      }
+       if (first) {
+         if (d.rect) {
+           geom = { k: d.rect.lens_k, corners: NAMES.map((n) => d.rect[n].slice()) };
+@@ -312,6 +327,17 @@
+     }
+   }
+ 
++  $("hy-bars").addEventListener("change", async (e) => {
++    const on = e.target.checked;
++    try {
++      await post({ a: "bars", action: on ? "on" : "off" });
++      setDirty(true);
++    } catch (err) {
++      e.target.checked = !on;
++      alertBox("danger", `Black bars: ${err.message}`);
++    }
++  });
++
+   $("hy-save").addEventListener("click", async () => {
+     try {
+       await post({ a: "save" });
+diff --git a/package/thingino-raptor/files/www/streamer-hyperion.html b/package/thingino-raptor/files/www/streamer-hyperion.html
+index c72c435..47514cf 100644
+--- a/package/thingino-raptor/files/www/streamer-hyperion.html
++++ b/package/thingino-raptor/files/www/streamer-hyperion.html
+@@ -60,6 +60,13 @@
+           <canvas id="hy-rect" width="160" height="90" aria-label="Straightened view sent to Hyperion"></canvas>
+           <p class="small text-body-secondary">Computed here from the picture on the left with the camera's own maths.</p>
+           <table id="hy-status" class="table table-sm small mb-0"><tbody></tbody></table>
++          <div class="form-check form-switch mt-2">
++            <input class="form-check-input" type="checkbox" role="switch" id="hy-bars" disabled>
++            <label class="form-check-label" for="hy-bars">Black out letterbox bars</label>
++          </div>
++          <p class="small text-body-secondary mb-0">Finds bars by what does not move (a lit room reflected in the screen
++            keeps them from looking black) and sends them as true black, so Hyperion's black border detection works.
++            A bar appears after about 10 s of film and goes the moment the picture fills it.</p>
+         </div>
+       </div>
+ 
+diff --git a/package/thingino-raptor/files/www/x/json-hyperion.cgi b/package/thingino-raptor/files/www/x/json-hyperion.cgi
+index 613bcb2..bb922ed 100644
+--- a/package/thingino-raptor/files/www/x/json-hyperion.cgi
++++ b/package/thingino-raptor/files/www/x/json-hyperion.cgi
+@@ -11,6 +11,7 @@
+ # POST a=pattern-ack seq         the pattern page shows it
+ # POST a=pattern-link            token for json-hyperion-pattern.cgi (no login)
+ # POST a=cal action=on|off       colour calibration on or off (live)
++# POST a=bars action=on|off      black bar detection on or off (live; Save keeps it)
+ # POST ?a=cal-test  (file body)  try a calibration file, not saved
+ # POST a=cal-save                keep the file under trial
+ # POST a=cal-revert              back to the saved file
+@@ -109,7 +110,7 @@ if [ "$REQUEST_METHOD" != "POST" ]; then
+ 		sep=","
+ 	done
+ 	image="$image}"
+-	reply "200 OK" "{\"status\":\"ok\",\"rwc\":$(djson rwc status),\"rect\":$(djson rvd get-rect),\"cal\":$(djson rvd rect-cal status),\"cal_saved\":$([ -f "$CAL" ] && echo true || echo false),\"ae\":$(djson rvd get-ae-manual),\"wb\":$(djson rvd get-wb),\"image\":$image}"
++	reply "200 OK" "{\"status\":\"ok\",\"rwc\":$(djson rwc status),\"rect\":$(djson rvd get-rect),\"cal\":$(djson rvd rect-cal status),\"bars\":$(djson rvd rect-bars status),\"cal_saved\":$([ -f "$CAL" ] && echo true || echo false),\"ae\":$(djson rvd get-ae-manual),\"wb\":$(djson rvd get-wb),\"image\":$image}"
+ fi
+ 
+ case "$CONTENT_LENGTH" in
+@@ -179,7 +180,7 @@ case "$(field a)" in
+ 			[ "$k" = wb_r ] || [ "$k" = wb_b ] && raptorctl config set image wb_mode manual >/dev/null 2>&1
+ 			rm -f "$f"
+ 		done
+-		# rvd's own dirty keys: the [rect] geometry from set-rect
++		# rvd's own dirty keys: the [rect] geometry from set-rect, [rect] bars
+ 		raptorctl config save >/dev/null 2>&1 || fail "raptor config save failed" "500 Internal Server Error"
+ 		reply "200 OK" '{"status":"ok","path":"/etc/raptor.conf"}'
+ 		;;
+@@ -218,6 +219,14 @@ case "$(field a)" in
+ 		esac || fail "rvd did not answer" "500 Internal Server Error"
+ 		reply "200 OK" '{"status":"ok"}'
+ 		;;
++	bars)
++		case "$(field action)" in
++			on) rc rvd rect-bars on ;;
++			off) rc rvd rect-bars off ;;
++			*) fail "action: on or off" ;;
++		esac || fail "rvd did not answer" "500 Internal Server Error"
++		reply "200 OK" '{"status":"ok"}'
++		;;
+ 	cal-save)
+ 		[ -f "$RUN/test.cal" ] || fail "no calibration under trial"
+ 		cp "$RUN/test.cal" "$CAL.tmp" && mv "$CAL.tmp" "$CAL" || fail "cannot write $CAL" "500 Internal Server Error"
+-- 
+2.54.0.windows.1
+

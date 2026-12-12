@@ -471,3 +471,18 @@ Over USB: MJPEG 640×360 30.0 fps, 1920×1080 30.1 fps, no stalls; rvd logs the 
 starting with 1 consumer and stopping when rwc leaves. The flash kept `raptor.conf` and
 `raptor-rect.cal` byte-identical by itself (patch 0024); the first boot restores the config and
 reboots once more, as designed.
+
+**Black bar detection (2026-12-12).** Bars filmed off a TV are not black (about 70/255 in
+daylight: panel glow, the room reflected in the screen), so Hyperion's 5 % border detection never
+fired. Raptor 0014 finds them by stillness instead: per row and column of the [rect] view, the
+drift from the line's long-term mean (after an affine fit, so LED light reflected in the screen
+cancels) over its frame-to-frame noise. Real capture: bars 0.3–1.7, moving film 20–44. A bar
+needs 10 s of stillness, a moving centre (a paused picture adds none), every line darker than
+the picture, and since Raptor 0015 a matching bar on the opposite side; it goes in the frame its
+area moves. Bars are painted Y 0 so Hyperion's own detector takes over. Off by default
+(`[rect] bars`, `raptorctl rvd rect-bars`, switch on the Webcam / Hyperion page).
+**compiled, unit (11 tests; 597 Raptor tests pass), replayed** on real captures: the film's bars
+found (top 11, bottom 10 of 90), none on an animated menu. **HW:** flashed (sha256 96f8a5a9…);
+rvd CPU 33 % → 42 % of a core with detection on. Before 0015, a full-screen picture with a dark
+vignette on the left got a 6-column bar for a while; that case is now a unit test, not yet
+re-seen on the TV. Not yet watched with a letterboxed film on the TV.

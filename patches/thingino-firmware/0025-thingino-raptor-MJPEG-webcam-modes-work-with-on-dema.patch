@@ -1,7 +1,7 @@
 From 3a4cc60dd8bb8a5a72cbf53e1194eef6af01997c Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 11:45:50 -0600
-Subject: [PATCH 25/25] thingino-raptor: MJPEG webcam modes work with on-demand
+Subject: [PATCH 25/27] thingino-raptor: MJPEG webcam modes work with on-demand
  JPEG
 
 Raptor patches 0012 and 0013: rwc registers as a reader of the ring it
