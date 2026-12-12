@@ -1,0 +1,189 @@
+From 3a4cc60dd8bb8a5a72cbf53e1194eef6af01997c Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 11:45:50 -0600
+Subject: [PATCH 25/25] thingino-raptor: MJPEG webcam modes work with on-demand
+ JPEG
+
+Raptor patches 0012 and 0013: rwc registers as a reader of the ring it
+streams, so on-demand JPEG channels encode for it, and the JPEG
+channels default to 30 fps when [webcam] is enabled. Before, the MJPEG
+modes stalled unless [jpeg] fps = 30 and idle = false were set by hand.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...-register-as-reader-of-streamed-ring.patch | 92 +++++++++++++++++++
+ ...3-rvd-jpeg-30fps-default-with-webcam.patch | 63 +++++++++++++
+ 2 files changed, 155 insertions(+)
+ create mode 100644 package/thingino-raptor/0012-rwc-register-as-reader-of-streamed-ring.patch
+ create mode 100644 package/thingino-raptor/0013-rvd-jpeg-30fps-default-with-webcam.patch
+
+diff --git a/package/thingino-raptor/0012-rwc-register-as-reader-of-streamed-ring.patch b/package/thingino-raptor/0012-rwc-register-as-reader-of-streamed-ring.patch
+new file mode 100644
+index 0000000..12c96a2
+--- /dev/null
++++ b/package/thingino-raptor/0012-rwc-register-as-reader-of-streamed-ring.patch
+@@ -0,0 +1,92 @@
++From 5a37f6b95d03445ceb16c78c29cdfdef85ec11d8 Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 12 Dec 2026 11:45:49 -0600
++Subject: [PATCH] rwc: register as a reader of the ring it streams
++
++On-demand producers (JPEG channels with [jpeg] idle = true, the
++default, and on_demand video streams) encode only while a ring has
++readers, counted by rss_ring_acquire(); open and close do not count.
++rwc opened and read rings but never acquired them, so its MJPEG modes
++got no frames from an idle JPEG channel ("ring jpeg1 stalled,
++reattaching" every 2 s) unless idle was turned off by hand.
++
++Acquire the source ring while streaming and release every other one,
++synced each loop pass so a reopened or switched source is covered;
++ring_close() releases, including at exit.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ rwc/rwc_main.c | 30 ++++++++++++++++++++++++++++--
++ 1 file changed, 28 insertions(+), 2 deletions(-)
++
++diff --git a/rwc/rwc_main.c b/rwc/rwc_main.c
++index 1a43ed8..1610d6e 100644
++--- a/rwc/rwc_main.c
+++++ b/rwc/rwc_main.c
++@@ -54,6 +54,7 @@ typedef struct {
++ 	rss_ring_t *ring;
++ 	uint64_t last_ws;
++ 	int idle;
+++	bool acquired; /* registered as a reader (demand for on-demand producers) */
++ } rwc_ring_slot_t;
++ 
++ typedef struct {
++@@ -376,12 +377,37 @@ static void ring_close(rwc_state_t *st, rwc_ring_slot_t *s)
++ 		return;
++ 	if (st->src == s && st->streaming)
++ 		RSS_INFO("ring %s closed under the stream", s->name);
+++	if (s->acquired)
+++		rss_ring_release(s->ring);
+++	s->acquired = false;
++ 	rss_ring_close(s->ring);
++ 	s->ring = NULL;
++ 	s->idle = 0;
++ 	s->last_ws = 0;
++ }
++ 
+++/* Register as a reader of the ring being streamed, and of no other.
+++ * On-demand producers (JPEG channels with [jpeg] idle, on_demand video)
+++ * encode only while a ring has readers, and open/close do not count:
+++ * without this the MJPEG modes never got frames from an idle JPEG
+++ * channel. Run every loop pass, so a reopened or switched source is
+++ * picked up at once. */
+++static void rings_demand(rwc_state_t *st)
+++{
+++	for (int i = 0; i < st->ring_count; i++) {
+++		rwc_ring_slot_t *s = &st->rings[i];
+++		bool want = st->streaming && st->src == s && s->ring;
+++
+++		if (want && !s->acquired) {
+++			rss_ring_acquire(s->ring);
+++			s->acquired = true;
+++		} else if (!want && s->acquired) {
+++			rss_ring_release(s->ring);
+++			s->acquired = false;
+++		}
+++	}
+++}
+++
++ /* Open what is missing, drop what a producer restart left stale. */
++ static void rings_refresh(rwc_state_t *st)
++ {
++@@ -1448,6 +1474,7 @@ int main(int argc, char **argv)
++ 			if (st.audio_enabled)
++ 				feed_audio(&st);
++ 		}
+++		rings_demand(&st);
++ 
++ 		/* Every 2 s: rings, idle, and a committed stream that found no
++ 		 * source yet (rvd still coming up with the right sizes). */
++@@ -1489,8 +1516,7 @@ int main(int argc, char **argv)
++ 	stop_streaming(&st); /* the commit stays saved for a restart */
++ 	free(st.audio_buf);
++ 	for (int i = 0; i < st.ring_count; i++)
++-		if (st.rings[i].ring)
++-			rss_ring_close(st.rings[i].ring);
+++		ring_close(&st, &st.rings[i]); /* releases demand too */
++ 	if (st.audio_ring)
++ 		rss_ring_close(st.audio_ring);
++ 	if (st.mic_fd >= 0)
++-- 
++2.54.0.windows.1
++
+diff --git a/package/thingino-raptor/0013-rvd-jpeg-30fps-default-with-webcam.patch b/package/thingino-raptor/0013-rvd-jpeg-30fps-default-with-webcam.patch
+new file mode 100644
+index 0000000..f231f65
+--- /dev/null
++++ b/package/thingino-raptor/0013-rvd-jpeg-30fps-default-with-webcam.patch
+@@ -0,0 +1,63 @@
++From c6c5444f0e1991497a6c84bcad7d75a08a7028fd Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 12 Dec 2026 11:45:49 -0600
++Subject: [PATCH] rvd: JPEG channels default to 30 fps when the USB webcam is
++ on
++
++[jpeg] fps defaults to 1, which suits snapshots, but rwc serves its
++MJPEG webcam modes (advertised at up to 30 fps) from these channels.
++With [webcam] enabled the default is now 30. An explicit [jpeg] fps or
++a stream's jpeg_fps still wins, and the channels stay on demand, so the
++encoder runs at that rate only while something reads the ring.
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ rvd/rvd_pipeline.c | 18 ++++++++++++++++--
++ 1 file changed, 16 insertions(+), 2 deletions(-)
++
++diff --git a/rvd/rvd_pipeline.c b/rvd/rvd_pipeline.c
++index 988ef83..d95d9ea 100644
++--- a/rvd/rvd_pipeline.c
+++++ b/rvd/rvd_pipeline.c
++@@ -473,6 +473,20 @@ static int rvd_pipeline_init_v4l2(rvd_state_t *st)
++ 	return RSS_OK;
++ }
++ 
+++/*
+++ * Default JPEG rate when neither [jpeg] fps nor a stream's jpeg_fps is set.
+++ * 1 fps suits snapshots, but the USB webcam (rwc) serves its MJPEG modes
+++ * from these channels at up to 30 fps, and at 1 fps they stall. With the
+++ * webcam on, default to 30: the channels stay on demand ([jpeg] idle), so
+++ * the encoder only runs at that rate while something reads the ring.
+++ */
+++static int jpeg_default_fps(rss_config_t *cfg)
+++{
+++	int def = rss_config_get_bool(cfg, "webcam", "enabled", false) ? 30 : 1;
+++
+++	return rss_config_get_int(cfg, "jpeg", "fps", def);
+++}
+++
++ #ifdef PLATFORM_NA51055
++ /*
++  * Novatek HDAL: like v4l2 there is no framesource; the backend's encoder
++@@ -536,7 +550,7 @@ static int rvd_pipeline_init_novatek(rvd_state_t *st)
++ 		st->jpeg_streams[j] = -1;
++ 	if (rss_config_get_bool(st->cfg, "jpeg", "enabled", true)) {
++ 		int def_quality = rss_config_get_int(st->cfg, "jpeg", "quality", 75);
++-		int def_fps = rss_config_get_int(st->cfg, "jpeg", "fps", 1);
+++		int def_fps = jpeg_default_fps(st->cfg);
++ 		int video_count = st->stream_count;
++ 
++ 		for (int v = 0; v < video_count && st->jpeg_count < RVD_MAX_JPEG; v++) {
++@@ -1337,7 +1351,7 @@ int rvd_pipeline_init(rvd_state_t *st)
++ 
++ 	if (rss_config_get_bool(cfg, "jpeg", "enabled", true)) {
++ 		int def_quality = rss_config_get_int(cfg, "jpeg", "quality", 75);
++-		int def_fps = rss_config_get_int(cfg, "jpeg", "fps", 1);
+++		int def_fps = jpeg_default_fps(cfg);
++ 		int video_count = st->stream_count;
++ 		int sensor_slots[RVD_MAX_SENSORS] = {0};
++ 
++-- 
++2.54.0.windows.1
++
+-- 
+2.54.0.windows.1
+

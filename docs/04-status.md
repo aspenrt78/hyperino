@@ -463,3 +463,11 @@ end-to-end saving is not shown. An A/B on the same camera and region is needed t
 The new camera's `[jpeg]` section had no `fps = 30 / idle = false` (the old camera's config had
 both), so the JPEG channels run at 1 fps and the webcam's MJPEG modes stall ("ring jpeg1 stalled,
 reattaching"). Hyperion uses YUYV and is unaffected. Set temporarily for this test, then restored.
+
+**MJPEG webcam modes (HW, 2026-12-12 12:04).** Flashed sha256 393811ad…: rwc now registers as a
+reader of the ring it streams (`rss_ring_acquire`), so on-demand JPEG channels encode for it
+(Raptor 0012), and the JPEG channels default to 30 fps when `[webcam]` is enabled (Raptor 0013).
+Over USB: MJPEG 640×360 30.0 fps, 1920×1080 30.1 fps, no stalls; rvd logs the JPEG channel
+starting with 1 consumer and stopping when rwc leaves. The flash kept `raptor.conf` and
+`raptor-rect.cal` byte-identical by itself (patch 0024); the first boot restores the config and
+reboots once more, as designed.

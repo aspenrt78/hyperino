@@ -1,7 +1,7 @@
 From 43f5dd8fb68e72feeba6d2658358542d74b1180f Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Sat, 12 Dec 2026 00:07:03 -0600
-Subject: [PATCH 24/24] cfg-backup: keep the Hyperion colour calibration across
+Subject: [PATCH 24/25] cfg-backup: keep the Hyperion colour calibration across
  upgrades
 
 sysupgrade -B kept /etc/raptor.conf but not /etc/raptor-rect.cal, so a
