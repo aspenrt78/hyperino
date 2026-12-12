@@ -445,3 +445,21 @@ byte-identical, but **`/etc/raptor-rect.cal` was lost**: `sysupgrade -B` keeps o
 list (patch 0024; about 22 KB of the 64 KB backup partition, gzipped). The list was also edited
 on the camera, because the backup runs from the firmware being replaced. Latency not yet
 re-measured.
+
+**Latency after the EOF fix (HW, 2026-12-12, 11:40).** `latency.py`, 10 on and 10 off each,
+measuring region moved to the top-right wall (`crop=40:60:600:20`; the new camera does not see
+the old region's LEDs), daylit room, TV off:
+
+| Hyperion smoothing | LEDs on (median, range) | LEDs off (median, range) |
+|---|---|---|
+| off | 149 ms (110–174) | 148 ms (120–179) |
+| linear, 50 ms, 50 Hz (current) | 156 ms (134–170) | 178 ms (163–193) |
+
+Against 12-05 with smoothing off (156 / 148 ms) that is no clear gain, not the expected 33 ms.
+The comparison is not clean: different camera, a wall lit by the LEDs instead of the LEDs
+themselves, daylight. The EOF fix itself is confirmed (host frame count 30/s, was 60/s), but an
+end-to-end saving is not shown. An A/B on the same camera and region is needed to settle it.
+
+The new camera's `[jpeg]` section had no `fps = 30 / idle = false` (the old camera's config had
+both), so the JPEG channels run at 1 fps and the webcam's MJPEG modes stall ("ring jpeg1 stalled,
+reattaching"). Hyperion uses YUYV and is unaffected. Set temporarily for this test, then restored.
