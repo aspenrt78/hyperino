@@ -1,7 +1,7 @@
 From 841572bed530f2ecf36d588f6056f76fc8128745 Mon Sep 17 00:00:00 2001
 From: Chris <noreply@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 14:16:57 -0600
-Subject: [PATCH 05/23] t31 kernel 0100: no 64-bit division in g_webcam
+Subject: [PATCH 05/24] t31 kernel 0100: no 64-bit division in g_webcam
 
 The advisory min bitrate divided a u64 with '/', which a 32-bit MIPS
 module cannot link (__udivdi3). Use do_div.

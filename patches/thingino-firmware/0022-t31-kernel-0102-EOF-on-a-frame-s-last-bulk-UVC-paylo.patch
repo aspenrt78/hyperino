@@ -1,7 +1,7 @@
 From c981a682da03db0612fd44ef9dc3d0b8aba106e0 Mon Sep 17 00:00:00 2001
 From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Fri, 11 Dec 2026 02:01:16 -0600
-Subject: [PATCH 22/23] t31 kernel 0102: EOF on a frame's last bulk UVC payload
+Subject: [PATCH 22/24] t31 kernel 0102: EOF on a frame's last bulk UVC payload
 
 The gadget set UVC_STREAM_EOF only when the rest of the frame fitted in
 one 512-byte request, but a bulk payload spans requests up to 16 KiB.
