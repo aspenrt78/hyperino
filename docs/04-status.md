@@ -486,3 +486,21 @@ found (top 11, bottom 10 of 90), none on an animated menu. **HW:** flashed (sha2
 rvd CPU 33 % → 42 % of a core with detection on. Before 0015, a full-screen picture with a dark
 vignette on the left got a 6-column bar for a while; that case is now a unit test, not yet
 re-seen on the TV. Not yet watched with a letterboxed film on the TV.
+
+**Bars on the TV: lit by the film (2026-12-12).** With a bright letterboxed film on, 0014/0015
+found nothing in over a minute. The film's light spills into its bars: they flickered 5–30× their
+own noise (the morning film's bars: about 1×) and jumped between about 20 and 60 with every cut
+between dark and bright scenes, while still far darker than the picture. Raptor 0016 measures
+each line's drift against the centre's as well; that found the bars (top 12, bottom 9) after
+20 s on the TV, but lost the bottom one a few minutes later at a cut and could not get it back.
+Raptor 0017: stillness is that relative drift averaged over ~4 s, under 0.10 (five real
+captures, including a minute of tonight's cuts: bars ≤ 0.09, picture lines ≥ 0.12); a bar gives
+way only where something moves and the line turns as bright as the picture, so dark content
+under a bar (subtitles, a dark scene) stays black at no cost to the LEDs; a line that moves
+starts its count again. **unit** (13 tests: lit bars, and lit bars through cuts, each fail on
+the code before; 601 Raptor tests pass), **replayed** (all five captures: the two films' bars
+found and kept to the end; none on the poster or the long capture). **HW:** flashed (sha256
+da76e502…), config and calibration kept; on the film, 12/9 found 18 s after switching on and
+unchanged for the next 3 minutes; the 300 frames Hyperion read had both bars at luma 0, chroma
+128. Not yet seen: a switch from letterboxed to full-screen content on the TV (a unit test
+covers it), and the dark-vignette case from 0015.

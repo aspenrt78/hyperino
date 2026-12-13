@@ -1,0 +1,285 @@
+From 2b715268ba1152b4a211ae361c56855ed40e9a50 Mon Sep 17 00:00:00 2001
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 17:37:56 -0600
+Subject: [PATCH 29/29] thingino-raptor: keep lit bars through scene cuts
+ (Raptor 0017)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ...rvd-keep-lit-bars-through-scene-cuts.patch | 264 ++++++++++++++++++
+ 1 file changed, 264 insertions(+)
+ create mode 100644 package/thingino-raptor/0017-rvd-keep-lit-bars-through-scene-cuts.patch
+
+diff --git a/package/thingino-raptor/0017-rvd-keep-lit-bars-through-scene-cuts.patch b/package/thingino-raptor/0017-rvd-keep-lit-bars-through-scene-cuts.patch
+new file mode 100644
+index 0000000..3de461a
+--- /dev/null
++++ b/package/thingino-raptor/0017-rvd-keep-lit-bars-through-scene-cuts.patch
+@@ -0,0 +1,264 @@
++From 23161ba8f01cead0789c590306a1ca3aa97738dd Mon Sep 17 00:00:00 2001
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
++Date: Sat, 12 Dec 2026 17:37:56 -0600
++Subject: [PATCH] rvd: keep lit bars through scene cuts
++
++On the TV the bars of a bright film, once found, were lost again: their
++glow jumps with every cut as much as the picture changes in a frame, so
++the shrink test fired, and the strict run of still frames (any frame
++above 0.08 of the centre's drift reset it) kept them from coming back.
++
++Stillness now uses the relative drift averaged over ~4 s, under 0.10:
++bars stayed under 0.09 and picture lines over 0.12 in five real
++captures, one of them a minute of cuts between dark and bright scenes.
++A bar gives way only where something moves and the line turns as bright
++as the picture; dark content under a bar (subtitles, a dark scene) stays
++black, which costs the LEDs nothing. A line that moves starts its count
++again.
++
++New test: bars lit through scene cuts are found and kept (fails before).
++
++Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
++---
++ rvd/rvd_rect_bars.c    | 35 +++++++++++++++++++++++++--------
++ rvd/rvd_rect_bars.h    | 17 ++++++++++------
++ tests/test_rect_bars.c | 44 ++++++++++++++++++++++++++++++++++--------
++ 3 files changed, 74 insertions(+), 22 deletions(-)
++
++diff --git a/rvd/rvd_rect_bars.c b/rvd/rvd_rect_bars.c
++index 0ce45c9..f3aad41 100644
++--- a/rvd/rvd_rect_bars.c
+++++ b/rvd/rvd_rect_bars.c
++@@ -91,28 +91,37 @@ static void line_update(rvd_bars_line_t *l, const int64_t *a, int n)
++ 	l->inst_q = drift / floor;
++ 	l->inst_e = drift;
++ 	l->mean = (double)a[S_M] / dn / 16.0;
+++	l->cur = (double)a[S_C] / dn;
++ }
++ 
+++#define REL_SHIFT 7 /* slow average of the relative drift: 128 frames */
+++
++ static void line_still(rvd_bars_line_t *l, double centre_e, int frames)
++ {
++ 	double floor = l->noise > NOISE_EPS ? l->noise : NOISE_EPS;
++-	if (frames > WARMUP && (l->long_e / floor < RVD_BARS_STILL_Q ||
++-				l->long_e < RVD_BARS_REL_STILL * centre_e))
+++	double rel = centre_e > 1e-9 ? l->long_e / centre_e : 1.0;
+++	if (frames <= 2)
+++		l->rel_s = rel;
+++	else
+++		l->rel_s += (rel - l->rel_s) / (1 << REL_SHIFT);
+++	if (frames > WARMUP &&
+++	    (l->long_e / floor < RVD_BARS_STILL_Q || l->rel_s < RVD_BARS_REL_STILL))
++ 		l->still++;
++ 	else
++ 		l->still = 0;
++ }
++ 
++-static bool line_moved(const rvd_bars_line_t *l, double centre_e)
+++static bool line_moved(const rvd_bars_line_t *l, const rvd_bars_t *b)
++ {
++-	return l->inst_q > RVD_BARS_MOVE_Q && l->inst_e > RVD_BARS_REL_MOVE * centre_e;
+++	return l->inst_q > RVD_BARS_MOVE_Q && l->inst_e > RVD_BARS_REL_MOVE * b->centre_e &&
+++	       l->cur >= RVD_BARS_DARK_FRAC * b->centre_cur;
++ }
++ 
++ /* One side, lines[0] at the edge: shrinks at once where anything moves. */
++ static int side_shrink(const rvd_bars_t *b, const rvd_bars_line_t *lines, int stride, int cur)
++ {
++ 	for (int i = 0; i < cur; i++)
++-		if (line_moved(&lines[i * stride], b->centre_e))
+++		if (line_moved(&lines[i * stride], b))
++ 			return i;
++ 	return cur;
++ }
++@@ -201,11 +210,12 @@ void rvd_bars_update(rvd_bars_t *b, const uint8_t *yuyv)
++ 	/* The centre (middle half both ways) tells a playing picture from a
++ 	 * paused one, and gives the brightness a bar must stay under. */
++ 	bool moved = false;
++-	double centre = 0, centre_e = 0;
+++	double centre = 0, centre_e = 0, centre_cur = 0;
++ 	int nc = 0, ne = 0;
++ 	for (int y = h / 4; y < h - h / 4; y++, nc++, ne++) {
++ 		moved |= b->rows[y].inst_q > RVD_BARS_MOVE_Q;
++ 		centre += b->rows[y].mean;
+++		centre_cur += b->rows[y].cur;
++ 		centre_e += b->rows[y].long_e;
++ 	}
++ 	for (int x = w / 4; x < w - w / 4; x++, ne++) {
++@@ -213,11 +223,20 @@ void rvd_bars_update(rvd_bars_t *b, const uint8_t *yuyv)
++ 		centre_e += b->cols[x].long_e;
++ 	}
++ 	centre /= nc;
+++	b->centre_cur = centre_cur / nc;
++ 	b->centre_e = centre_e / ne;
++-	for (int y = 0; y < h; y++)
+++	/* A line that moves starts its count again: the slow average would
+++	 * call it still for a few frames more and grow the bar straight back. */
+++	for (int y = 0; y < h; y++) {
++ 		line_still(&b->rows[y], b->centre_e, b->frames);
++-	for (int x = 0; x < w; x++)
+++		if (line_moved(&b->rows[y], b))
+++			b->rows[y].still = 0;
+++	}
+++	for (int x = 0; x < w; x++) {
++ 		line_still(&b->cols[x], b->centre_e, b->frames);
+++		if (line_moved(&b->cols[x], b))
+++			b->cols[x].still = 0;
+++	}
++ 	if (b->frames <= WARMUP)
++ 		moved = false;
++ 	b->since_centre_moved = moved ? 0 : b->since_centre_moved + 1;
++diff --git a/rvd/rvd_rect_bars.h b/rvd/rvd_rect_bars.h
++index 243b2b9..7e5061a 100644
++--- a/rvd/rvd_rect_bars.h
+++++ b/rvd/rvd_rect_bars.h
++@@ -34,6 +34,8 @@ typedef struct {
++ 	double inst_q; /* this frame's drift / noise */
++ 	double inst_e; /* this frame's drift (residual SS / n) */
++ 	double mean;   /* long-term mean luma */
+++	double cur;    /* this frame's mean luma */
+++	double rel_s;  /* slow average (~4 s) of the drift / the centre's drift */
++ 	int still;     /* frames in a row with a still EMA ratio */
++ 	bool primed;
++ } rvd_bars_line_t;
++@@ -48,6 +50,7 @@ typedef struct {
++ 	int frames;
++ 	int since_centre_moved; /* frames since the centre of the picture moved */
++ 	double centre_e;	/* mean long-term drift of the centre lines */
+++	double centre_cur;	/* this frame's mean luma of the centre */
++ 	int top, bottom, left, right; /* current bars, in lines */
++ } rvd_bars_t;
++ 
++@@ -65,12 +68,14 @@ void rvd_bars_paint(const rvd_bars_t *b, uint8_t *yuyv);
++ /* Thresholds, exposed for the tests. */
++ #define RVD_BARS_STILL_Q   4.0 /* EMA ratio below this: still (real bars 0.3-1.7) */
++ #define RVD_BARS_MOVE_Q    8.0 /* frame ratio above this: moving (picture 20-40) */
++-/* The same two tests against the centre's drift instead of the line's noise.
++- * Bars lit by a bright film flicker with its glow, well above their noise
++- * (ratio 5-30), yet stay under 0.05 of the centre's drift; picture lines
++- * measured 0.11 and up. A line is still by either test, and a bar shrinks
++- * only where both say it moved. */
++-#define RVD_BARS_REL_STILL 0.08
+++/* Bars lit by a bright film flicker with its glow, far above their noise,
+++ * and jump with every scene cut. Against the centre's drift, averaged over
+++ * ~4 s, bars stayed under 0.09 and picture lines over 0.12 in five real
+++ * captures. A line is still by this test or the noise one. */
+++#define RVD_BARS_REL_STILL 0.10
+++/* A bar's own jumps reach the centre's drift at a cut, so it gives way only
+++ * where something moves and the line turns as bright as the picture: dark
+++ * content under a bar (subtitles, a dark scene) stays black. */
++ #define RVD_BARS_REL_MOVE  0.25
++ #define RVD_BARS_MAX_FRAC  0.30 /* a bar covers at most this much of a side */
++ #define RVD_BARS_DARK_FRAC 0.80 /* a bar is darker than this x the centre */
++diff --git a/tests/test_rect_bars.c b/tests/test_rect_bars.c
++index b1e3a56..81d3d1e 100644
++--- a/tests/test_rect_bars.c
+++++ b/tests/test_rect_bars.c
++@@ -38,11 +38,13 @@ typedef struct {
++ 	bool led_swing;	    /* bars brighten and dim with the LEDs */
++ 	int motion_rows;    /* > 0: rows [0, motion_rows) also move (content in the bar) */
++ 	double glow;	    /* > 0: the picture's light spills into the bars next to it */
+++	bool cuts;	    /* the picture jumps between dark and bright scenes */
++ } scene_t;
++ 
++-static double picture(int x, int y, int t)
+++static double picture_cut(int x, int y, int t, bool cuts)
++ {
++-	return 120 + 60 * sin(x * 0.21 + t * 0.15) * cos(y * 0.17 - t * 0.05);
+++	double v = 120 + 60 * sin(x * 0.21 + t * 0.15) * cos(y * 0.17 - t * 0.05);
+++	return cuts && (t / 90) % 2 ? v * 0.3 : v;
++ }
++ 
++ static void frame(const scene_t *s, int k, uint8_t *out)
++@@ -55,14 +57,14 @@ static void frame(const scene_t *s, int k, uint8_t *out)
++ 			bool moving_bar = y < s->motion_rows;
++ 			double v;
++ 			if (pic || moving_bar)
++-				v = picture(x, y, t);
+++				v = picture_cut(x, y, t, s->cuts);
++ 			else /* reflected room: a fixed pattern, scaled by the LED light */
++ 				v = s->bar_level * led * (0.7 + 0.3 * sin(x * 0.5) * sin(y * 0.7));
++ 			if (!pic && !moving_bar && s->glow > 0) {
++ 				/* glow from the nearest picture row, fading with distance */
++ 				int py = y < s->y0 ? s->y0 : y >= s->y1 ? s->y1 - 1 : y;
++ 				int d = y < s->y0 ? s->y0 - y : y >= s->y1 ? y - s->y1 + 1 : 0;
++-				v += s->glow * picture(x, py, t) * exp(-d / 4.0);
+++				v += s->glow * picture_cut(x, py, t, s->cuts) * exp(-d / 4.0);
++ 			}
++ 			v += noise(2.0);
++ 			uint8_t *p = out + (size_t)(y * W + x) * 2;
++@@ -80,7 +82,7 @@ static void run(rvd_bars_t *b, const scene_t *s, int from, int to, uint8_t *buf)
++ 	}
++ }
++ 
++-static const scene_t letterbox = {0, W, 11, 79, true, 50, false, 0, 0};
+++static const scene_t letterbox = {0, W, 11, 79, true, 50, false, 0, 0, false};
++ 
++ TEST letterbox_is_found_after_the_hold(void)
++ {
++@@ -123,9 +125,34 @@ TEST bars_lit_by_the_picture_are_found_and_kept(void)
++ 	PASS();
++ }
++ 
+++/* With every cut the glow in the bars jumps as much as the picture does in
+++ * a frame: the bars are found all the same, and kept through the cuts. */
+++TEST bars_lit_through_scene_cuts_are_found_and_kept(void)
+++{
+++	scene_t cutting = letterbox;
+++	cutting.glow = 0.25;
+++	cutting.cuts = true;
+++	rvd_bars_t b;
+++	uint8_t *buf = malloc(W * H * 2);
+++	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
+++	run(&b, &cutting, 0, 2 * LONG, buf);
+++	ASSERT_EQ(11, b.top);
+++	ASSERT_EQ(11, b.bottom);
+++	int lost = 0;
+++	for (int k = 2 * LONG; k < 2 * LONG + 600; k++) {
+++		frame(&cutting, k, buf);
+++		rvd_bars_update(&b, buf);
+++		lost |= b.top != 11 || b.bottom != 11;
+++	}
+++	ASSERT_EQ(0, lost);
+++	rvd_bars_free(&b);
+++	free(buf);
+++	PASS();
+++}
+++
++ TEST pillarbox_is_found(void)
++ {
++-	scene_t s = {20, 140, 0, H, true, 50, false, 0, 0};
+++	scene_t s = {20, 140, 0, H, true, 50, false, 0, 0, false};
++ 	rvd_bars_t b;
++ 	uint8_t *buf = malloc(W * H * 2);
++ 	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
++@@ -222,7 +249,7 @@ TEST a_bright_still_edge_is_not_a_bar(void)
++ 
++ TEST a_dark_still_edge_on_one_side_is_not_a_bar(void)
++ {
++-	scene_t s = {20, W, 0, H, true, 50, false, 0, 0}; /* a vignette on the left only */
+++	scene_t s = {20, W, 0, H, true, 50, false, 0, 0, false}; /* a vignette on the left only */
++ 	rvd_bars_t b;
++ 	uint8_t *buf = malloc(W * H * 2);
++ 	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
++@@ -236,7 +263,7 @@ TEST a_dark_still_edge_on_one_side_is_not_a_bar(void)
++ 
++ TEST slightly_uneven_bars_are_still_a_pair(void)
++ {
++-	scene_t s = {0, W, 11, 81, true, 50, false, 0, 0}; /* 11 rows top, 9 bottom */
+++	scene_t s = {0, W, 11, 81, true, 50, false, 0, 0, false}; /* 11 rows top, 9 bottom */
++ 	rvd_bars_t b;
++ 	uint8_t *buf = malloc(W * H * 2);
++ 	ASSERT_EQ(0, rvd_bars_init(&b, W, H, HOLD));
++@@ -281,6 +308,7 @@ SUITE(rect_bars_suite)
++ {
++ 	RUN_TEST(letterbox_is_found_after_the_hold);
++ 	RUN_TEST(bars_lit_by_the_picture_are_found_and_kept);
+++	RUN_TEST(bars_lit_through_scene_cuts_are_found_and_kept);
++ 	RUN_TEST(pillarbox_is_found);
++ 	RUN_TEST(reflected_led_light_does_not_count_as_motion);
++ 	RUN_TEST(a_paused_picture_adds_no_bars);
++-- 
++2.54.0.windows.1
++
+-- 
+2.54.0.windows.1
+
