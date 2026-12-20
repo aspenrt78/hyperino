@@ -1,0 +1,178 @@
+name: Build firmware
+
+# Builds Thingino with the Hyperino patch series for each Wyze Cam v3 UVC profile.
+#   - Manual run (Actions tab → Build firmware → Run workflow): build, images as run artifacts.
+#   - Push to main touching patches/: build only, to catch a broken series early.
+#   - Push a tag like v0.1.0: build, then publish a pre-release with the images attached.
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Camera profile to build
+        type: choice
+        default: all
+        options:
+          - all
+          - wyze_cam3_t31x_gc2053_rtl8189ftv_uvc
+          - wyze_cam3_t31x_gc2053_atbm6031_uvc
+          - wyze_cam3_t31al_gc2053_atbm6031_uvc
+  push:
+    branches: [main]
+    paths:
+      - 'patches/**'
+      - '.github/workflows/build-firmware.yml'
+    tags: ['v*']
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The Thingino commit the patch series applies to. Keep in step with the README.
+  THINGINO_REPO: https://github.com/themactep/thingino-firmware.git
+  THINGINO_COMMIT: 00414a19dde332fe240fb8fea70ed63dcb7d6a3f
+  FORCE_UNSAFE_CONFIGURE: 1
+  TERM: linux
+  TZ: UTC
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      profiles: ${{ steps.set.outputs.profiles }}
+    steps:
+      - id: set
+        run: |
+          ALL='["wyze_cam3_t31x_gc2053_rtl8189ftv_uvc","wyze_cam3_t31x_gc2053_atbm6031_uvc","wyze_cam3_t31al_gc2053_atbm6031_uvc"]'
+          P="${{ github.event.inputs.profile }}"
+          if [ -z "$P" ] || [ "$P" = all ]; then echo "profiles=$ALL" >> "$GITHUB_OUTPUT"
+          else echo "profiles=[\"$P\"]" >> "$GITHUB_OUTPUT"; fi
+
+  build:
+    name: ${{ matrix.profile }}
+    needs: matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    container:
+      # Thingino's own build image: the same toolchain prerequisites its CI uses.
+      image: ghcr.io/themactep/thingino-builder-image:latest
+      options: --user root --volume /var/run/docker.sock:/var/run/docker.sock
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJson(needs.matrix.outputs.profiles) }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out Hyperino
+        uses: actions/checkout@v5
+        with:
+          path: hyperino
+
+      - name: Check out Thingino at the pinned commit
+        run: |
+          git config --global --add safe.directory '*'
+          git init -q thingino
+          cd thingino
+          git remote add origin "$THINGINO_REPO"
+          git fetch -q --depth 1 origin "$THINGINO_COMMIT"
+          git checkout -q -B hyperino FETCH_HEAD
+          git submodule update --init --recursive
+          git log --oneline -1
+
+      - name: Apply the Hyperino patch series
+        working-directory: thingino
+        run: |
+          git -c user.name="Hyperino CI" -c user.email="ci@hyperino.invalid" \
+            am --whitespace=nowarn ../hyperino/patches/thingino-firmware/*.patch
+          echo "Applied $(git rev-list --count HEAD~0 ^"$THINGINO_COMMIT") patches"
+
+      - name: Restore ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.buildroot-ccache
+          key: ccache-${{ matrix.profile }}-${{ env.THINGINO_COMMIT }}-${{ hashFiles('hyperino/patches/**') }}
+          restore-keys: |
+            ccache-${{ matrix.profile }}-${{ env.THINGINO_COMMIT }}-
+            ccache-${{ matrix.profile }}-
+
+      - name: Restore Thingino's source download cache
+        # Saves fetching every package source. If the image is unavailable, the build downloads them.
+        continue-on-error: true
+        run: |
+          mkdir -p ~/dl
+          docker pull -q ghcr.io/themactep/thingino-dl:latest
+          CID=$(docker create ghcr.io/themactep/thingino-dl:latest)
+          docker cp "$CID:/dl/." ~/dl/
+          docker rm "$CID" >/dev/null
+          echo "$(find ~/dl -maxdepth 1 -type d | wc -l) source directories restored"
+
+      - name: Build
+        working-directory: thingino
+        env:
+          THINGINO_OUTPUT_DIR: ${{ github.workspace }}/out/${{ matrix.profile }}
+        run: |
+          export BR2_DL_DIR="$HOME/dl"
+          mkdir -p ~/.buildroot-ccache "$BR2_DL_DIR"
+          make fast GROUP=exp CAMERA=${{ matrix.profile }} WORKFLOW=1
+
+      - name: Collect the image
+        id: collect
+        run: |
+          IMG=$(find "out/${{ matrix.profile }}/images" -name "thingino-${{ matrix.profile }}.bin" | head -n1)
+          if [ -z "$IMG" ]; then
+            echo "Image not found"; ls -la "out/${{ matrix.profile }}/images" || true; exit 1
+          fi
+          mkdir -p dist
+          cp "$IMG" dist/
+          (cd dist && sha256sum "$(basename "$IMG")" > "$(basename "$IMG").sha256")
+          ls -la dist
+          echo "### ${{ matrix.profile }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat dist/*.sha256 >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the image
+        uses: actions/upload-artifact@v4
+        with:
+          name: thingino-${{ matrix.profile }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish a pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > notes.md <<EOF
+          Hyperino $TAG: Thingino \`${THINGINO_COMMIT:0:8}\` with the Hyperino patch series.
+
+          **Pick the image for your camera's main chip and Wi-Fi chip.** Flashing the wrong one can leave
+          the camera without Wi-Fi. See [Flashing and recovery](https://github.com/${{ github.repository }}/blob/$TAG/docs/02-flashing-and-recovery.md)
+          to identify your board, and keep a backup of the stock firmware.
+
+          | Image | Status |
+          |---|---|
+          | \`thingino-wyze_cam3_t31x_gc2053_rtl8189ftv_uvc.bin\` | Tested daily |
+          | \`thingino-wyze_cam3_t31x_gc2053_atbm6031_uvc.bin\` | Builds, not yet tested on hardware |
+          | \`thingino-wyze_cam3_t31al_gc2053_atbm6031_uvc.bin\` | Builds, not yet tested on hardware |
+
+          Check the download against its \`.sha256\` file before flashing:
+          \`sha256sum -c thingino-<profile>.bin.sha256\`
+          EOF
+          gh release create "$TAG" dist/* --repo "${{ github.repository }}" \
+            --title "Hyperino $TAG" --notes-file notes.md --prerelease
