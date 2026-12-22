@@ -14,8 +14,8 @@ fits (on the ceiling, off to the side), drag four corners onto the screen in a w
 receives a clean, upright picture of just the screen.
 
 > [!WARNING]
-> **Work in progress.** It runs every day on one Wyze Cam v3 driving a 65" TV and 88 WLED LEDs, but
-> there is no release yet: you build the firmware from the patches here. Expect rough edges and read
+> **Work in progress.** It runs every day on a Wyze Cam v3 watching a 65" TV and driving 439 WLED LEDs
+> on three strips (behind the TV, a ceiling cove and a mantel), but there is no release yet: you build the firmware from the patches here. Expect rough edges and read
 > [Status](#status) before flashing anything.
 
 ## How it works
@@ -25,6 +25,7 @@ receives a clean, upright picture of just the screen.
                ├─ fixed exposure and white balance
                ├─ lens + perspective correction → 160×90 view of only the screen
                ├─ colour calibration (black level, edge brightness, tone, colour)
+               ├─ black bar detection (letterboxed films)
                └─ USB webcam (UVC), while Wi-Fi and the web UI keep running
 ```
 
@@ -40,14 +41,16 @@ no plugins: set its video input to the camera and you are done.
 | **Fixed exposure** | Locked exposure, gain and white balance, so dark scenes stay dark and bright scenes don't pump. |
 | **Webcam / Hyperion page** | In the camera's web UI: drag the TV corners on a live picture, adjust the lens correction, set exposure and colour, and see the USB status. Changes apply live. |
 | **Calibration wizard** | Shows test patterns on the TV (cast from Chrome, open in the TV's browser, or from a USB stick), measures them, and corrects black level, uneven brightness and tone. Still being tuned for TVs that dim large bright pictures. |
+| **Black bar detection** | Finds letterbox bars by their stillness, not their colour (bars filmed off a TV are never truly black: panel glow and room reflections), and paints them black so the LEDs follow the film. The bars stay put through scene cuts. Off by default; one switch on the Webcam / Hyperion page. |
 | **Self-healing USB** | If the host stalls, the camera keeps the session and resumes on its own instead of going dark. |
 
 ## Hardware
 
 | Camera | Status |
 |---|---|
-| Wyze Cam v3, T31X + RTL8189FTV Wi-Fi | ✅ Working, tested daily |
-| Wyze Cam v3, T31X or T31AL + ATBM6031 Wi-Fi | 🧪 Firmware builds, not yet tested on hardware |
+| Wyze Cam v3, T31ZX + ATBM6031 Wi-Fi | ✅ Working, tested daily (profile `wyze_cam3_t31x_gc2053_atbm6031_uvc`) |
+| Wyze Cam v3, T31X + RTL8189FTV Wi-Fi | ✅ Working (the first development camera) |
+| Wyze Cam v3, T31AL + ATBM6031 Wi-Fi | 🧪 Firmware builds, not yet tested on hardware |
 | Wyze Cam v3, T31X + RT5370 Wi-Fi | ❌ Its Wi-Fi is a USB chip, so it cannot be a USB webcam and keep Wi-Fi |
 | Wyze Cam v4 | ❌ Secure boot; Thingino cannot run on it |
 | Other Thingino cameras | 🎯 The goal. The camera-side code is generic; each model needs a USB device port and a build profile. |
@@ -99,6 +102,11 @@ There is no prebuilt image yet. In short:
 - **Hyperion decodes YUYV as limited range (16–235).** The calibrated output is encoded for that; the
   uncalibrated view loses its darkest and brightest shades.
 - **Signal detection** in Hyperion's video input turns the LEDs off when the TV is off.
+- **Several strips on one WLED controller?** WLED takes one live stream, so drive all of them from one
+  Hyperion instance and use per-range channel adjustments to dim or re-balance the strips that are not
+  behind the TV.
+- **A bad USB cable looks like a firmware bug.** Bursts of `-71` errors in the host's kernel log and
+  frames that stop arriving went away with a different cable.
 - **Glossy screens reflect lamps.** Keep bright lights out of the camera's view of the screen.
 
 ## Status
@@ -106,10 +114,13 @@ There is no prebuilt image yet. In short:
 Detailed lab notes, every result labelled *compiled*, *simulated*, *unit-tested* or *hardware-verified*:
 [docs/04-status.md](docs/04-status.md). Highlights:
 
-- ✅ USB webcam, 30 fps, 10-minute load test with zero errors; about 150 ms camera-to-LED latency (about
-  220 ms with Hyperion's smoothing).
+- ✅ USB webcam, 30 fps, 10-minute load test with zero errors; MJPEG modes up to 1080p at 30 fps.
+- ✅ About 150 ms from screen to LED; 156–178 ms with light Hyperion smoothing (linear, 50 ms, 50 Hz).
 - ✅ Straightened view at 30 fps; lens correction matches a reference implementation to 0.02 px.
 - ✅ Recovery from host USB stalls (an overnight outage found and fixed).
+- ✅ Settings and colour calibration survive firmware upgrades with `sysupgrade -B`.
+- ✅ Black bar detection on the TV: a bright letterboxed film's bars found in about 18 s and kept through
+  scene cuts. Not yet seen on the TV: a switch from letterboxed to full-screen content.
 - 🧪 Colour calibration: the engine is verified on hardware; the full wizard is still being tuned against
   real TVs, which behave less ideally than test patterns assume.
 - ⚠️ A warm reboot occasionally lands the camera in its boot-ROM USB mode; recovery without unplugging
