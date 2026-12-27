@@ -64,13 +64,15 @@ You also need:
 
 ## Getting started
 
-There is no prebuilt image yet. In short:
+In short:
 
 1. **Install upstream Thingino** on the camera with Thingino's own installer, and back up the stock
    firmware first. See [docs/02-flashing-and-recovery.md](docs/02-flashing-and-recovery.md).
 2. **Identify your board revision** (main chip and Wi-Fi chip) as described there, and pick the matching
    `*_uvc` camera profile.
-3. **Build Thingino with the patch series** on Linux. The patches apply to Thingino commit
+3. **Get an image.** Prebuilt images for the two tested profiles are on the
+   [Releases](https://github.com/aspenrt78/hyperino/releases) page; check the SHA-256 listed there
+   and skip to step 4. For any other profile, **build Thingino with the patch series** on Linux. The patches apply to Thingino commit
    [`00414a19`](https://github.com/themactep/thingino-firmware/commit/00414a19dde332fe240fb8fea70ed63dcb7d6a3f);
    newer Thingino may need them rebased.
 
