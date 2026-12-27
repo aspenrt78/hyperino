@@ -1,7 +1,7 @@
 # Status — 2026-12-04
 
 > **Lab notes.** A running log of the development setup: Hyperion and the build machine run in
-> Proxmox containers (CT 159 and CT 160), and paths, scripts and container numbers refer to that
+> Proxmox containers (a Hyperion container and a build container), and paths and scripts refer to that
 > setup. Read it for what was tested and how; follow the [README](../README.md) and
 > [host helpers](../host/) for your own install. The host scripts named here (`wyzecam-*`) are
 > published as `host/hyperino-*`.
@@ -64,8 +64,8 @@ mode** (`a108:c309`, "Ingenic USB Boot Device") instead of booting from flash. T
 intact (read back with `thingino-dfu` and compared: boot/kernel/rootfs identical to the image).
 A cold replug booted normally. Theory: the host still holds the gadget's link, so it enumerates
 the boot ROM within its USB-boot window. Candidate fix: soft-disconnect the gadget and wait ~2 s
-before any reboot. Recovery if it happens: unplug and replug; or `thingino-dfu` on the Proxmox
-host (`/root/thingino-dfu/`) to read or write the flash over USB.
+before any reboot. Recovery if it happens: unplug and replug; or `thingino-dfu` on the
+host to read or write the flash over USB.
 
 The server's port behind its ASMedia hub (3-9.3) never enumerates the camera; port 3-4 works.
 
@@ -84,11 +84,11 @@ so the hazard is intermittent and the fix is not proven by this. After the flash
 640×360 at 29.9 fps to production Hyperion, 0 bad frames, 0 USB errors, and the host kick fired
 by itself.
 
-## Production Hyperion (LXC 159), 2026-12-05
+## Production Hyperion, 2026-12-05
 
 Hyperion 2.2.1 captures the camera: MJPEG 640×360 @ 30, `multicolor_mean` mapping, WLED output
-unchanged. Backup of the previous config is `/root/.hyperion/db/before-wyzecam.db` in CT 159.
-A test instance in LXC 160 measured 2.7 % of one core and 25 LED updates/s (smoothing rate).
+unchanged, with a backup of the previous config kept.
+A test instance in the build container measured 2.7 % of one core and 25 LED updates/s (smoothing rate).
 
 LED layout (set 2026-12-05): ceiling cove, 88 LEDs. Counts from the user: 6 front wall left of
 the TV, 17 back wall, 7 front wall right of the TV; the 58 left over are assumed to be 29 per
@@ -106,14 +106,13 @@ rectangle trims some of each edge. Barrel/perspective correction is Phase 4. The
 Host plumbing (on the Proxmox host):
 - `/etc/udev/rules.d/99-wyzecam.rules`: matches 1d6b:0102 "Raptor Webcam" index 0, creates
   `/dev/wyzecam` with mode 0666, and runs `/usr/local/sbin/wyzecam-hotplug`.
-- `/var/lib/wyzecam/video0`: a persistent char node (81:0, owned 100000) that LXC 159 and 160
+- `/var/lib/wyzecam/video0`: a persistent char node (81:0, owned 100000) that the Hyperion and build containers
   bind-mount as `/dev/video0` (`lxc.mount.entry … optional` plus `lxc.cgroup2.devices.allow:
   c 81:* rwm`). Binding the devtmpfs node goes stale on every camera re-enumeration, and
   Proxmox `devN` passthrough stops the CT from starting without the camera, hence this node.
 - `wyzecam-hotplug` rewrites the node if the camera's number changes, and starts
   `wyzecam-hyperion-kick`, which toggles Hyperion's V4L component through its JSON API.
   Hyperion does not reopen a V4L2 device that went away. Verified: capture resumes on its own.
-- Original CT 159 config: `/root/159.conf.before-wyzecam`.
 
 **10-minute load test (HW, 2026-12-05, `2544290`):** UVC MJPEG 640×360@30 into production
 Hyperion while an RTSP client pulled ch0 (H.264 1080p30, TCP) for 600 s. 20 samples, one every
@@ -179,8 +178,7 @@ boot-ROM USB mode again. `thingino-dfu -b --reboot` (bootstrap U-Boot over USB, 
 booted from flash normally *with the host attached*. A reset under an attached host is
 therefore not enough to cause it. New theory: the Linux reboot path leaves the SPI flash in a
 state (for example 4-byte or QPI mode) that the boot ROM cannot read, so it falls back to USB
-boot. Remote recovery without a replug: `thingino-dfu -b --reboot` on the Proxmox host
-(`/root/thingino-dfu/thingino-dfu-linux-x86_64/`).
+boot. Remote recovery without a replug: `thingino-dfu -b --reboot` on the host.
 
 ## Not done yet
 
@@ -194,7 +192,7 @@ boot. Remote recovery without a replug: `thingino-dfu -b --reboot` on the Proxmo
 ## Latency (HW, 2026-12-05)
 
 Loop measured by `latency.py`: Hyperion colour priority → WLED (DDP over Wi-Fi) → cove LEDs
-→ seen by the camera in the frame's top-left corner → UVC MJPEG 640×360@30 → ffmpeg on LXC 160,
+→ seen by the camera in the frame's top-left corner → UVC MJPEG 640×360@30 → ffmpeg in the build container,
 with arrival times taken on the host. This is the same chain as TV → LEDs except Hyperion's
 image processing (a few ms). 10 on and 10 off transitions each:
 
@@ -320,7 +318,7 @@ back on restored the input, but **the LEDDEVICE component stayed disabled**: Hyp
 correct colours and sent nothing, so WLED showed orange. Enabling LEDDEVICE fixed it at once
 (WLED live: DDP from the Hyperion container). `componentstate` needs no auth on the HTTP JSON-RPC.
 `/usr/local/sbin/wyzecam-hyperion-kick` on the host now also switches LEDDEVICE on after the V4L
-restart (backup `/root/wyzecam-hyperion-kick.bak`). The tone and gamma feedback in this window
+restart. The tone and gamma feedback in this window
 was judged from the web preview, not the room.
 
 **TV off → room orange.** The Hyperion WLED device had `restoreOriginalState: true`: when the
@@ -414,7 +412,7 @@ most once per 5 min) and logs `capture stalled` under tag `wyzecam`. The camera 
 frames with the TV off, so a dark screen is not a stall. Tested live and with a simulated stall.
 
 **Lower LED latency (2026-12-09).** Hyperion smoothing changed from decay 120 ms / 25 Hz to
-`linear`, `time_ms` 50, `updateFrequency` 50 (backup: CT 159 `/root/.hyperion/db/before-latency.db`).
+`linear`, `time_ms` 50, `updateFrequency` 50.
 Hyperion 2.2.1's decay mode kept sending exactly 25 updates/s to WLED whatever
 `updateFrequency` said (measured with tcpdump: 40.0 ms gaps). Linear mode sends at the set
 rate (20.0 ms gaps), and WLED shows 51-55 fps. Settings over HTTP JSON-RPC need a token; a login

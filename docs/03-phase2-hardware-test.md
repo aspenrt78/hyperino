@@ -8,9 +8,9 @@ the foundation every later phase depends on. Record results in §6; nothing beyo
 built on an assumption this gate disproves.
 
 The host is the Proxmox server that runs Hyperion. Plug the camera into it with a **data** cable. The
-test runs inside the build container (LXC 160), not on the hypervisor and not in the production
-Hyperion container. Once the camera is plugged in, LXC 160 gets the `/dev/video*` device passed
-through, and that only touches LXC 160's config.
+test runs inside the build container, not on the hypervisor and not in the production
+Hyperion container. Once the camera is plugged in, the build container gets the `/dev/video*` device passed
+through, and that only touches the build container's config.
 
 ## 1. With the webcam OFF (default): nothing regressed
 
@@ -89,8 +89,8 @@ at the end.
 
 ## 6. Results — 2026-12-04, physical Wyze Cam v3
 
-Host: Proxmox server, kernel 6.8.12, capture inside LXC 160 through `/dev/wyzecam` (udev rule
-`/etc/udev/rules.d/99-wyzecam.rules` on the host + `pct set 160 --dev1 /dev/wyzecam,gid=44,mode=0660`).
+Host: Proxmox server, kernel 6.8.12, capture inside the build container through `/dev/wyzecam` (udev rule
+`/etc/udev/rules.d/99-wyzecam.rules` on the host + `pct set <ctid> --dev1 /dev/wyzecam,gid=44,mode=0660`).
 
 | Item | Result |
 |---|---|

@@ -1,5 +1,5 @@
 From 4d27465872a3709974ae52bb71a44b3dd47a15d0 Mon Sep 17 00:00:00 2001
-From: Chris <noreply@users.noreply.github.com>
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 13:56:43 -0600
 Subject: [PATCH 03/29] t31 kernel: g_webcam descriptors from module parameters
 
@@ -815,7 +815,7 @@ index cb6e790..99b9aff 100644
 @@ -1,4 +1,4 @@
 -From 7434ee96989806ed413f626518a1e441f6584909 Mon Sep 17 00:00:00 2001
 +From fdbcf4cd012bffb7146957842d7aedf13b10de1d Mon Sep 17 00:00:00 2001
- From: Chris <noreply@users.noreply.github.com>
+ From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
  Date: Fri, 4 Dec 2026 13:47:35 -0600
  Subject: [PATCH] S31raptor: USB webcam (rwc + g_webcam) on IP camera builds
 @@ -21,14 +21,51 @@ watchdog and OOM protection while also acting as a USB webcam:

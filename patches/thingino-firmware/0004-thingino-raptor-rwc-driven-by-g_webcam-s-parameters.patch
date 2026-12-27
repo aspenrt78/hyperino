@@ -1,5 +1,5 @@
 From c1a645d7d0f3d0bac0267ceb723ef53a49bb284b Mon Sep 17 00:00:00 2001
-From: Chris <noreply@users.noreply.github.com>
+From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 Date: Fri, 4 Dec 2026 14:14:36 -0600
 Subject: [PATCH 04/29] thingino-raptor: rwc driven by g_webcam's parameters
 
@@ -24,7 +24,7 @@ index 99b9aff..20f8495 100644
 @@ -1,7 +1,8 @@
 -From fdbcf4cd012bffb7146957842d7aedf13b10de1d Mon Sep 17 00:00:00 2001
 +From 0f330750b08504aba68354e42a9d4fae52077115 Mon Sep 17 00:00:00 2001
- From: Chris <noreply@users.noreply.github.com>
+ From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 -Date: Fri, 4 Dec 2026 13:47:35 -0600
 -Subject: [PATCH] S31raptor: USB webcam (rwc + g_webcam) on IP camera builds
 +Date: Fri, 4 Dec 2026 14:14:11 -0600
@@ -285,7 +285,7 @@ index 0000000..1b9608c
 +++ b/package/thingino-raptor/0003-rwc-modes-from-g_webcam-parameters-latest-frame-delivery.patch
 @@ -0,0 +1,2408 @@
 +From 3cb27422872fe289ee1dd342af93e4c9d0dc82b5 Mon Sep 17 00:00:00 2001
-+From: Chris <noreply@users.noreply.github.com>
++From: aspenrt78 <105655892+aspenrt78@users.noreply.github.com>
 +Date: Fri, 4 Dec 2026 14:14:11 -0600
 +Subject: [PATCH 2/2] rwc: modes from g_webcam's parameters, latest-frame
 + delivery
